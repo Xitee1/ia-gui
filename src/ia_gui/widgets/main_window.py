@@ -7,7 +7,7 @@ import json
 from dataclasses import replace
 from pathlib import Path
 
-from PySide6.QtCore import QThread, QTimer, QUrl
+from PySide6.QtCore import QSettings, QThread, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
     QInputDialog,
@@ -15,6 +15,8 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QSplitter,
+    QStyle,
+    QToolButton,
     QWidget,
 )
 
@@ -23,7 +25,7 @@ from ia_gui.constants import IDENTIFIER_RE
 from ia_gui.models import Draft, HistoryEntry, ItemMetadata, Template, UploadFile
 from ia_gui.storage import Storage
 from ia_gui.widgets.account_dialog import AccountDialog
-from ia_gui.widgets.common import make_secondary
+from ia_gui.widgets.common import make_secondary, themed_icon
 from ia_gui.widgets.editor_panel import EditorPanel
 from ia_gui.widgets.history_panel import HistoryPanel
 from ia_gui.widgets.library_panel import LibraryPanel
@@ -53,16 +55,23 @@ class MainWindow(QMainWindow):
         self.editor = EditorPanel()
         self.library = LibraryPanel()
 
-        splitter = QSplitter()
-        splitter.addWidget(self._pad(self.history))
-        splitter.addWidget(self._pad(self.editor))
-        splitter.addWidget(self._pad(self.library))
-        splitter.setStretchFactor(1, 1)
-        splitter.setCollapsible(1, False)
-        splitter.setSizes([300, 730, 330])
-        self.setCentralWidget(splitter)
+        self._history_host = self._pad(self.history)
+        self._library_host = self._pad(self.library)
+        self._splitter = QSplitter()
+        self._splitter.addWidget(self._history_host)
+        self._splitter.addWidget(self._pad(self.editor))
+        self._splitter.addWidget(self._library_host)
+        self._splitter.setStretchFactor(1, 1)
+        self._splitter.setCollapsible(1, False)
+        self._splitter.setSizes([300, 730, 330])
+        self.setCentralWidget(self._splitter)
 
         self._build_menu()
+        for action in (self._history_action, self._library_action):
+            button = QToolButton()
+            button.setDefaultAction(action)
+            button.setAutoRaise(True)
+            self.statusBar().addWidget(button)
         self._account_label = make_secondary(QLabel())
         self.statusBar().addPermanentWidget(self._account_label)
 
@@ -96,6 +105,7 @@ class MainWindow(QMainWindow):
         self._reload_history_list()
         self._load_session()
         self._baseline = self._form_fingerprint()
+        self._restore_window_state()
         if self._session is not None and ia_client.is_configured(self._session):
             QTimer.singleShot(0, self._refresh_ia_history)
 
@@ -185,6 +195,26 @@ class MainWindow(QMainWindow):
         quit_action.setShortcut(QKeySequence.StandardKey.Quit)
         quit_action.triggered.connect(self.close)
         file_menu.addAction(quit_action)
+
+        view_menu = self.menuBar().addMenu("&View")
+        self._history_action = QAction("Show &history panel", self)
+        self._history_action.setCheckable(True)
+        self._history_action.setChecked(True)
+        self._history_action.setShortcut("Alt+1")
+        self._history_action.setIcon(
+            themed_icon("sidebar-collapse-left", QStyle.StandardPixmap.SP_ArrowLeft)
+        )
+        self._history_action.toggled.connect(self._history_host.setVisible)
+        view_menu.addAction(self._history_action)
+        self._library_action = QAction("Show &library panel", self)
+        self._library_action.setCheckable(True)
+        self._library_action.setChecked(True)
+        self._library_action.setShortcut("Alt+2")
+        self._library_action.setIcon(
+            themed_icon("sidebar-collapse-right", QStyle.StandardPixmap.SP_ArrowRight)
+        )
+        self._library_action.toggled.connect(self._library_host.setVisible)
+        view_menu.addAction(self._library_action)
 
         help_menu = self.menuBar().addMenu("&Help")
         docs_action = QAction("archive.org metadata documentation", self)
@@ -762,6 +792,24 @@ class MainWindow(QMainWindow):
 
     # ---------------- shutdown ----------------
 
+    def _restore_window_state(self) -> None:
+        settings = QSettings()
+        geometry = settings.value("window/geometry")
+        if geometry is not None:
+            self.restoreGeometry(geometry)
+        splitter_state = settings.value("window/splitter")
+        if splitter_state is not None:
+            self._splitter.restoreState(splitter_state)
+        self._history_action.setChecked(settings.value("panels/history", True, type=bool))
+        self._library_action.setChecked(settings.value("panels/library", True, type=bool))
+
+    def _save_window_state(self) -> None:
+        settings = QSettings()
+        settings.setValue("window/geometry", self.saveGeometry())
+        settings.setValue("window/splitter", self._splitter.saveState())
+        settings.setValue("panels/history", self._history_action.isChecked())
+        settings.setValue("panels/library", self._library_action.isChecked())
+
     @staticmethod
     def _silence(*signals) -> None:
         for signal in signals:
@@ -800,6 +848,7 @@ class MainWindow(QMainWindow):
                 self._silence(worker.result, worker.error)
             if worker.isRunning():
                 worker.wait(3000)
+        self._save_window_state()
         self._storage.close()
         event.accept()
 

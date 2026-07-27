@@ -13,6 +13,7 @@ from ia_gui.widgets.main_window import MainWindow, default_db_path
 
 def main() -> None:
     app = QApplication(sys.argv)
+    app.setOrganizationName("ia-gui")
     app.setApplicationName("ia-gui")
     app.setApplicationVersion(__version__)
 

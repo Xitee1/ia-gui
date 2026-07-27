@@ -15,7 +15,7 @@ trap 'rm -rf "$STAGE"' EXIT
 bash packaging/linux/stage.sh "$STAGE" "$BUNDLE"
 
 fpm -s dir -t rpm -n ia-gui -v "$VERSION" \
-  --license MIT --architecture x86_64 \
+  --license AGPL-3.0-or-later --architecture x86_64 \
   --maintainer "$MAINTAINER" --url "$HOMEPAGE" \
   --description "Native desktop uploader for the Internet Archive" \
   --chdir "$STAGE" opt usr

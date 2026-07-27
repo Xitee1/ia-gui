@@ -22,6 +22,7 @@ from ia_gui import models
 from ia_gui.constants import human_size
 from ia_gui.models import HistoryEntry
 from ia_gui.widgets.common import (
+    DETAIL2_RIGHT_ROLE,
     DETAIL2_ROLE,
     DETAIL_ROLE,
     PILL_TEXT_ROLE,
@@ -44,6 +45,7 @@ class HistoryPanel(QWidget):
     new_upload_requested = Signal()
     entry_activated = Signal(object)  # HistoryEntry
     refresh_requested = Signal()
+    load_more_requested = Signal()
     remove_requested = Signal(object)  # HistoryEntry
 
     def __init__(self, parent=None):
@@ -87,8 +89,17 @@ class HistoryPanel(QWidget):
         self._list.customContextMenuRequested.connect(self._context_menu)
         layout.addWidget(self._list, 1)
 
+        self._load_more = QPushButton("Load more from archive.org")
+        self._load_more.hide()
+        self._load_more.clicked.connect(self.load_more_requested)
+        layout.addWidget(self._load_more)
+
     def set_refreshing(self, refreshing: bool) -> None:
         self._refresh.setEnabled(not refreshing)
+        self._load_more.setEnabled(not refreshing)
+
+    def set_more_available(self, available: bool) -> None:
+        self._load_more.setVisible(available)
 
     def populate(self, entries: list[HistoryEntry]) -> None:
         selected = self.selected_identifier()
@@ -100,7 +111,8 @@ class HistoryPanel(QWidget):
             item.setText(entry.title)
             item.setData(TITLE_ROLE, entry.title)
             item.setData(DETAIL_ROLE, entry.identifier)
-            item.setData(DETAIL2_ROLE, " · ".join(p for p in (date, size) if p))
+            item.setData(DETAIL2_ROLE, date)
+            item.setData(DETAIL2_RIGHT_ROLE, size)
             pill_text, status_key = _STATUS_PILLS.get(entry.status, ("", ""))
             item.setData(PILL_TEXT_ROLE, pill_text)
             item.setData(STATUS_KEY_ROLE, status_key)

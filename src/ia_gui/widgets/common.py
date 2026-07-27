@@ -25,6 +25,7 @@ DETAIL_ROLE = Qt.ItemDataRole.UserRole + 102
 STATUS_KEY_ROLE = Qt.ItemDataRole.UserRole + 103  # "ok" | "err" | "warn" | "busy" | ""
 PILL_TEXT_ROLE = Qt.ItemDataRole.UserRole + 104
 DETAIL2_ROLE = Qt.ItemDataRole.UserRole + 105  # optional third row
+DETAIL2_RIGHT_ROLE = Qt.ItemDataRole.UserRole + 106  # right-aligned part of that row
 
 
 def themed_icon(name: str, fallback: QStyle.StandardPixmap | None = None) -> QIcon:
@@ -202,17 +203,33 @@ class TwoLineDelegate(QStyledItemDelegate):
         painter.setFont(detail_font)
         painter.setPen(detail_color)
         y = rect.y() + title_fm.height() + self._GAP
-        detail_lines = [index.data(DETAIL_ROLE) or ""]
-        detail2 = index.data(DETAIL2_ROLE)
-        if detail2:
-            detail_lines.append(detail2)
-        for line in detail_lines:
-            painter.drawText(
-                QRect(rect.x(), y, rect.width(), detail_fm.height()),
-                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                detail_fm.elidedText(line, Qt.TextElideMode.ElideMiddle, rect.width()),
-            )
+        painter.drawText(
+            QRect(rect.x(), y, rect.width(), detail_fm.height()),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            detail_fm.elidedText(
+                index.data(DETAIL_ROLE) or "", Qt.TextElideMode.ElideMiddle, rect.width()
+            ),
+        )
+        detail2 = index.data(DETAIL2_ROLE) or ""
+        detail2_right = index.data(DETAIL2_RIGHT_ROLE) or ""
+        if detail2 or detail2_right:
             y += detail_fm.height() + self._GAP
+            right_width = 0
+            if detail2_right:
+                right_width = detail_fm.horizontalAdvance(detail2_right) + 8
+                painter.drawText(
+                    QRect(rect.x(), y, rect.width(), detail_fm.height()),
+                    Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                    detail2_right,
+                )
+            if detail2:
+                painter.drawText(
+                    QRect(rect.x(), y, rect.width() - right_width, detail_fm.height()),
+                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                    detail_fm.elidedText(
+                        detail2, Qt.TextElideMode.ElideRight, rect.width() - right_width
+                    ),
+                )
         painter.restore()
 
     def sizeHint(self, option, index) -> QSize:
@@ -221,6 +238,6 @@ class TwoLineDelegate(QStyledItemDelegate):
         fm = QFontMetrics(opt.font)
         detail_height = round(fm.height() * 0.92)
         height = 2 * self._PAD_Y + fm.height() + self._GAP + detail_height + 2
-        if index.data(DETAIL2_ROLE):
+        if index.data(DETAIL2_ROLE) or index.data(DETAIL2_RIGHT_ROLE):
             height += self._GAP + detail_height
         return QSize(180, height)

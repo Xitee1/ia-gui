@@ -41,6 +41,7 @@ class MainWindow(QMainWindow):
         self._storage = storage
         self._session = None
         self._ia_entries: list[HistoryEntry] = []
+        self._uploads_iter = None
         self._selected_template: Template | None = None
         self._current_draft: Draft | None = None
         self._snapshot: tuple[ItemMetadata, list[UploadFile]] | None = None
@@ -86,6 +87,7 @@ class MainWindow(QMainWindow):
         self.history.new_upload_requested.connect(self._new_upload)
         self.history.entry_activated.connect(self._view_history_entry)
         self.history.refresh_requested.connect(self._refresh_ia_history)
+        self.history.load_more_requested.connect(lambda: self._fetch_uploads_page(replace=False))
         self.history.remove_requested.connect(self._remove_history_entry)
         self.library.template_load_requested.connect(self._apply_template)
         self.library.template_delete_requested.connect(self._delete_template)
@@ -276,22 +278,27 @@ class MainWindow(QMainWindow):
                 "Could not determine the account e-mail; sign in again via File → Account…", 8000
             )
             return
+        self._uploads_iter = ia_client.account_uploads(self._session, email)
+        self._fetch_uploads_page(replace=True)
+
+    def _fetch_uploads_page(self, replace: bool) -> None:
+        uploads = self._uploads_iter
+        if uploads is None:
+            return
         self.history.set_refreshing(True)
         self.statusBar().showMessage("Fetching your uploads from archive.org…")
-        session = self._session
-        self._spawn(
-            lambda: ia_client.fetch_account_uploads(session, email),
-            self._ia_history_fetched,
-            self._ia_history_failed,
-        )
 
-    def _ia_history_fetched(self, entries: object) -> None:
-        self.history.set_refreshing(False)
-        self._ia_entries = entries  # type: ignore[assignment]
-        self._reload_history_list()
-        self.statusBar().showMessage(
-            f"Loaded {len(self._ia_entries)} items from your account", 6000
-        )
+        def done(entries: object, replace: bool = replace) -> None:
+            self.history.set_refreshing(False)
+            page: list[HistoryEntry] = list(entries)  # type: ignore[arg-type]
+            self._ia_entries = page if replace else self._ia_entries + page
+            self.history.set_more_available(len(page) >= ia_client.PAGE_SIZE)
+            self._reload_history_list()
+            self.statusBar().showMessage(
+                f"Loaded {len(self._ia_entries)} items from your account", 6000
+            )
+
+        self._spawn(lambda: ia_client.next_uploads_page(uploads), done, self._ia_history_failed)
 
     def _ia_history_failed(self, message: str) -> None:
         self.history.set_refreshing(False)

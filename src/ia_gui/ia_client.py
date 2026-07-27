@@ -40,18 +40,30 @@ def identifier_available(session: ArchiveSession, identifier: str) -> bool:
     return not item.exists
 
 
-def fetch_account_uploads(
-    session: ArchiveSession, email: str, limit: int = 300
-) -> list[HistoryEntry]:
-    """Items uploaded by the given account, newest first."""
-    results = ia.search_items(
-        f"uploader:({email})",
-        fields=["identifier", "title", "publicdate", "item_size"],
-        sorts=["publicdate desc"],
-        archive_session=session,
+PAGE_SIZE = 100
+
+
+def account_uploads(session: ArchiveSession, email: str):
+    """Lazy search iterator over the account's uploads, newest first.
+
+    Pull entries page-wise with next_uploads_page(); nothing is fetched
+    until then, and each server request is limited to PAGE_SIZE rows.
+    """
+    return iter(
+        ia.search_items(
+            f"uploader:({email})",
+            fields=["identifier", "title", "publicdate", "item_size"],
+            sorts=["publicdate desc"],
+            params={"count": PAGE_SIZE},
+            archive_session=session,
+        )
     )
+
+
+def next_uploads_page(uploads, count: int = PAGE_SIZE) -> list[HistoryEntry]:
+    """Take the next page from an account_uploads() iterator."""
     entries = []
-    for doc in itertools.islice(results, limit):
+    for doc in itertools.islice(uploads, count):
         identifier = doc.get("identifier", "")
         entries.append(
             HistoryEntry(

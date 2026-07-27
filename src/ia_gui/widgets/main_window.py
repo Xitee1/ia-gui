@@ -20,8 +20,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ia_gui import __version__, ia_client, models
-from ia_gui.constants import IDENTIFIER_RE
+from ia_gui import __version__, ia_client, models, workers
+from ia_gui.constants import IDENTIFIER_RE, human_size
 from ia_gui.models import Draft, HistoryEntry, ItemMetadata, Template, UploadFile
 from ia_gui.storage import Storage
 from ia_gui.widgets.account_dialog import AccountDialog
@@ -48,6 +48,15 @@ class MainWindow(QMainWindow):
         self._viewing: HistoryEntry | None = None
         self._upload_worker: UploadWorker | None = None
         self._uploading_identifier: str | None = None
+        # The upload is decoupled from the editor: these track its progress so
+        # the user can keep working (browse history, edit drafts) meanwhile.
+        self._upload_files: list[UploadFile] = []
+        self._upload_total_bytes = 0
+        self._upload_sent: dict[int, int] = {}  # row -> bytes sent
+        self._upload_row_state: dict[int, tuple[str, str]] = {}  # row -> (status, detail)
+        self._upload_editor_live = False  # editor still shows the uploading rows
+        self._snapshot_upload_live = False
+        self._upload_draft_id: int | None = None
         # Every running worker is kept here until its thread has finished;
         # dropping the last reference to a running QThread aborts the process.
         self._workers: set[QThread] = set()
@@ -98,6 +107,7 @@ class MainWindow(QMainWindow):
         self.editor.files.open_requested.connect(self._open_upload_file)
         self.editor.upload_clicked.connect(self._start_upload)
         self.editor.cancel_clicked.connect(self._cancel_upload)
+        self.editor.upload_bar.cancel_clicked.connect(self._cancel_upload)
         self.editor.save_draft_clicked.connect(self._save_draft)
         self.editor.save_template_clicked.connect(self._save_template)
         self.editor.save_new_template_clicked.connect(self._save_new_template)
@@ -316,17 +326,14 @@ class MainWindow(QMainWindow):
         self._reload_history_list()
 
     def _view_history_entry(self, entry: HistoryEntry) -> None:
-        if self._upload_worker is not None:
-            self.statusBar().showMessage(
-                "An upload is running — cancel it or wait before browsing history.", 6000
-            )
-            return
         if self._viewing is None:
             # Warn right when leaving an edited form, not on the next action.
             if not self._confirm_replace(f"history item “{entry.title}”"):
                 self.history.clear_selection()
                 return
             self._snapshot = (self.editor.metadata(), self.editor.files.files())
+            self._snapshot_upload_live = self._upload_editor_live
+            self._detach_upload_rows()
         self.library.clear_selection()
         self._viewing = entry
         self.editor.set_read_only(True)
@@ -341,8 +348,18 @@ class MainWindow(QMainWindow):
             if entry.source == "ia":
                 self._fetch_entry_metadata(entry)
 
+        uploading_now = (
+            self._upload_worker is not None and entry.identifier == self._uploading_identifier
+        )
+        if uploading_now and entry.source == "local":
+            # the local entry's rows match the worker's rows — show live state
+            self._reapply_upload_rows()
+
         buttons: list[tuple[str, object]] = []
-        if entry.status == models.STATUS_UPLOADED:
+        if uploading_now:
+            text = f"“{entry.title}” is uploading — overall progress is shown above."
+            icon = "dialog-information"
+        elif entry.status == models.STATUS_UPLOADED:
             text = f"Viewing “{entry.title}” from your history — the form is read-only."
             icon = "dialog-information"
             buttons.append(("Duplicate as new upload", lambda: self._duplicate_entry(entry)))
@@ -410,7 +427,13 @@ class MainWindow(QMainWindow):
             meta, files = self._snapshot
             self.editor.set_metadata(meta)
             self.editor.set_files(files)
+            if self._snapshot_upload_live and self._upload_worker is not None:
+                # back on the uploading form: re-attach live progress
+                self._upload_editor_live = True
+                self.editor.set_uploading(True)
+                self._reapply_upload_rows()
         self._snapshot = None
+        self._snapshot_upload_live = False
         self.editor.set_template_selected(
             self._selected_template.name if self._selected_template else None
         )
@@ -420,6 +443,7 @@ class MainWindow(QMainWindow):
         meta = replace(entry.meta, identifier="") if entry.meta else ItemMetadata(title=entry.title)
         files = [f for f in entry.files if f.exists]
         self._exit_viewing(restore=False)
+        self._detach_upload_rows()
         self._current_draft = None
         self.editor.set_metadata(meta)
         self.editor.set_files(files)
@@ -456,9 +480,6 @@ class MainWindow(QMainWindow):
         )
 
     def _apply_template(self, template: Template) -> None:
-        if self._upload_worker is not None:
-            self.statusBar().showMessage("An upload is running — please wait.", 6000)
-            return
         if not self._confirm_replace(f"template “{template.name}”"):
             return
         if self._viewing is not None:
@@ -473,13 +494,11 @@ class MainWindow(QMainWindow):
         )
 
     def _apply_draft(self, draft: Draft) -> None:
-        if self._upload_worker is not None:
-            self.statusBar().showMessage("An upload is running — please wait.", 6000)
-            return
         if not self._confirm_replace(f"draft “{draft.name}”"):
             return
         if self._viewing is not None:
             self._exit_viewing(restore=False)
+        self._detach_upload_rows()
         self._current_draft = draft
         self.editor.set_metadata(draft.meta)
         self.editor.set_files(draft.files)
@@ -571,12 +590,10 @@ class MainWindow(QMainWindow):
         self._reload_library()
 
     def _new_upload(self) -> None:
-        if self._upload_worker is not None:
-            self.statusBar().showMessage("An upload is running — please wait.", 6000)
-            return
         if not self._confirm_replace("an empty form"):
             return
         self._exit_viewing(restore=False)
+        self._detach_upload_rows()
         self._selected_template = None
         self._current_draft = None
         self.editor.clear_form()
@@ -653,6 +670,11 @@ class MainWindow(QMainWindow):
     # ---------------- upload ----------------
 
     def _start_upload(self) -> None:
+        if self._upload_worker is not None:
+            self.statusBar().showMessage(
+                "An upload is already running — cancel it or wait for it to finish.", 8000
+            )
+            return
         if self._session is None or not ia_client.is_configured(self._session):
             self._open_account_dialog()
             if self._session is None or not ia_client.is_configured(self._session):
@@ -727,6 +749,11 @@ class MainWindow(QMainWindow):
         )
 
     def _launch_upload(self, meta: ItemMetadata, files: list[UploadFile]) -> None:
+        if self._upload_worker is not None:
+            self.statusBar().showMessage(
+                "An upload is already running — cancel it or wait for it to finish.", 8000
+            )
+            return
         entry = HistoryEntry(
             identifier=meta.identifier,
             title=meta.title or meta.identifier,
@@ -743,12 +770,19 @@ class MainWindow(QMainWindow):
         self.editor.files.reset_progress()
         self.editor.set_uploading(True)
         self._uploading_identifier = meta.identifier
+        self._upload_files = list(files)
+        self._upload_total_bytes = sum(f.size for f in files)
+        self._upload_sent = {}
+        self._upload_row_state = {}
+        self._upload_editor_live = True
+        self._upload_draft_id = self._current_draft.id if self._current_draft else None
+        self.editor.upload_bar.start(meta.title or meta.identifier)
 
         worker = UploadWorker(self._session, meta.identifier, meta.to_ia_dict(), files, parent=self)
         self._workers.add(worker)
         worker.finished.connect(lambda w=worker: self._workers.discard(w))
-        worker.file_progress.connect(self.editor.files.set_file_progress)
-        worker.file_status.connect(self.editor.files.set_file_status)
+        worker.file_progress.connect(self._on_upload_file_progress)
+        worker.file_status.connect(self._on_upload_file_status)
         worker.status_message.connect(lambda msg: self.statusBar().showMessage(msg, 15000))
         worker.finished_ok.connect(self._upload_finished)
         worker.failed.connect(self._upload_failed)
@@ -757,8 +791,86 @@ class MainWindow(QMainWindow):
         worker.start()
         self.statusBar().showMessage(f"Uploading to archive.org/details/{meta.identifier}…")
 
+    # -- progress plumbing: the worker's signals land here, not in the editor,
+    # so the editor may show something else while the upload keeps running.
+
+    def _upload_rows_visible(self) -> bool:
+        """True while the editor's file rows are the uploading item's rows."""
+        if self._upload_editor_live:
+            return True
+        return (
+            self._viewing is not None
+            and self._viewing.source == "local"
+            and self._viewing.identifier == self._uploading_identifier
+        )
+
+    def _on_upload_file_progress(self, row: int, sent: int, total: int) -> None:
+        self._upload_sent[row] = sent
+        if self._upload_rows_visible():
+            self.editor.files.set_file_progress(row, sent, total)
+        self._update_upload_bar()
+
+    def _on_upload_file_status(self, row: int, status: str, detail: str) -> None:
+        self._upload_row_state[row] = (status, detail)
+        if status in (workers.FILE_DONE, workers.FILE_SKIPPED) and row < len(self._upload_files):
+            self._upload_sent[row] = self._upload_files[row].size
+        if self._upload_rows_visible():
+            self.editor.files.set_file_status(row, status, detail)
+        self._update_upload_bar()
+
+    def _update_upload_bar(self) -> None:
+        total = self._upload_total_bytes
+        done = sum(self._upload_sent.values())
+        count = len(self._upload_files)
+        finished = sum(
+            1
+            for status, _detail in self._upload_row_state.values()
+            if status in (workers.FILE_DONE, workers.FILE_SKIPPED)
+        )
+        detail = (
+            f"{human_size(done)} of {human_size(total)} · file {min(finished + 1, count)}/{count}"
+        )
+        self.editor.upload_bar.set_progress(done, total, detail)
+        if self._uploading_identifier:
+            self.history.set_upload_progress(self._uploading_identifier, done, total)
+
+    def _reapply_upload_rows(self) -> None:
+        """Restore per-file progress/status after the uploading item's rows
+        were rebuilt (returning to the form, or viewing the uploading entry)."""
+        for row, f in enumerate(self._upload_files):
+            status, detail = self._upload_row_state.get(row, ("", ""))
+            if status == workers.FILE_DONE:
+                self.editor.files.set_file_progress(row, f.size, f.size)
+                self.editor.files.set_file_status(row, status, detail)
+            elif status == workers.FILE_UPLOADING:
+                self.editor.files.set_file_status(row, status, detail)
+                self.editor.files.set_file_progress(row, self._upload_sent.get(row, 0), f.size)
+            elif status:
+                self.editor.files.set_file_status(row, status, detail)
+
+    def _detach_upload_rows(self) -> None:
+        """The editor stops showing the uploading item; the upload itself keeps
+        running, reporting to the upload bar and the history entry."""
+        if self._upload_editor_live:
+            self._upload_editor_live = False
+            self.editor.set_uploading(False)
+
+    def _refresh_viewing_if(self, identifier: str) -> None:
+        """If the user is viewing the entry that just ended, refresh its banner
+        to the final state from storage."""
+        if self._viewing is None or self._viewing.identifier != identifier:
+            return
+        fresh = next(
+            (e for e in self._storage.list_history() if e.identifier == identifier), None
+        )
+        if fresh is not None:
+            self._view_history_entry(fresh)
+
     def _upload_done_common(self) -> None:
-        self.editor.set_uploading(False)
+        self.editor.upload_bar.hide()
+        if self._upload_editor_live:
+            self.editor.set_uploading(False)
+        self._upload_editor_live = False
         self._upload_worker = None
         self._reload_history_list()
 
@@ -766,8 +878,9 @@ class MainWindow(QMainWindow):
         identifier = self._uploading_identifier or ""
         self._storage.set_history_status(identifier, models.STATUS_UPLOADED)
         self._upload_done_common()
+        self._refresh_viewing_if(identifier)
         self.statusBar().showMessage(f"Upload complete: archive.org/details/{identifier}", 15000)
-        if self._current_draft is not None:
+        if self._current_draft is not None and self._current_draft.id == self._upload_draft_id:
             answer = QMessageBox.question(
                 self,
                 "Upload complete",
@@ -780,13 +893,23 @@ class MainWindow(QMainWindow):
 
     def _upload_failed(self, message: str) -> None:
         identifier = self._uploading_identifier or ""
+        was_live = self._upload_editor_live
         self._storage.set_history_status(identifier, models.STATUS_FAILED, message)
         self._upload_done_common()
-        self.editor.banner.show_message(
-            f"Upload failed: {message} — “Upload” again to resume; finished files are skipped.",
-            "dialog-error",
-            [("Dismiss", self.editor.banner.hide)],
-        )
+        if was_live:
+            self.editor.banner.show_message(
+                f"Upload failed: {message} — “Upload” again to resume; finished files "
+                "are skipped.",
+                "dialog-error",
+                [("Dismiss", self.editor.banner.hide)],
+            )
+        elif self._viewing is not None and self._viewing.identifier == identifier:
+            self._refresh_viewing_if(identifier)
+        else:
+            self.statusBar().showMessage(
+                f"Upload of “{identifier}” failed: {message} — open it in History to retry.",
+                15000,
+            )
 
     def _upload_canceled(self) -> None:
         identifier = self._uploading_identifier or ""
@@ -794,6 +917,7 @@ class MainWindow(QMainWindow):
             identifier, models.STATUS_CANCELED, "Canceled — upload again to resume."
         )
         self._upload_done_common()
+        self._refresh_viewing_if(identifier)
         self.statusBar().showMessage(
             "Upload canceled. Already transferred files stay on the item; upload again to resume.",
             10000,

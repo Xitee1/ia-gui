@@ -57,7 +57,17 @@ Upload reliability (`UploadWorker`): one `item.upload_file()` per file so each g
 retries and status. Resume = compare local md5 against the item's existing files and skip matches
 (checksum=False on the lib call; we do it ourselves). Progress and cancellation both live in
 `_ProgressFile`, a file wrapper whose `read()` reports bytes and raises `UploadCanceled` when the
-flag is set. `queue_derive` only on the last uploaded file.
+flag is set. `_ProgressFile` must keep exposing `mode`, `name` and `fileno` — requests introspects
+the body (`super_len` reads `.mode`); a missing attribute fails every upload. `queue_derive` only
+on the last uploaded file.
+
+The upload is decoupled from the editor: worker signals land in `MainWindow._on_upload_file_*`,
+which feed the always-visible overall bar (`editor.upload_bar`) and the history card
+(`PROGRESS_ROLE` painted by the delegate), and update the editor's file rows only while the
+editor still shows the uploading item (`_upload_editor_live`; restored via
+`_reapply_upload_rows` when the user returns). Navigation (history, drafts, templates) stays
+fully usable during an upload — only starting a second one is blocked (guards in
+`_start_upload`/`_launch_upload`).
 
 Editor state machine (`MainWindow`): the form is either editing or viewing (read-only history
 display). Entering viewing snapshots `(metadata, files)`; "Back to editor" restores it. The

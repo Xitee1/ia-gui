@@ -299,6 +299,111 @@ assert len(asked) == before + 1, asked
 app.processEvents()
 print("BUG REGRESSIONS PASSED")
 
+# --- _ProgressFile must satisfy requests' body introspection (regression: .mode) ---
+from requests.utils import super_len  # noqa: E402
+
+from ia_gui import workers  # noqa: E402
+from ia_gui.workers import _ProgressFile  # noqa: E402
+
+body_file = Path(tmp) / "body.bin"
+body_file.write_bytes(b"x" * 4096)
+pf = _ProgressFile(str(body_file), callback=lambda s: None, cancel_check=lambda: False)
+assert super_len(pf) == 4096, super_len(pf)
+assert "b" in pf.mode
+pf.read(1024)
+pf.seek(0)
+assert pf.tell() == 0
+pf.close()
+print("PROGRESSFILE REGRESSION PASSED")
+
+# --- date entered as year / month / day fields ---
+de = window.editor.date_edit
+for value, expected in [
+    ("2019-10-19", "2019-10-19"),
+    ("2019", "2019"),
+    ("2019-5", "2019-05"),
+    ("", ""),
+    ("2019-10-19 14:23:11", "2019-10-19"),  # time suffix dropped
+    ("ca. 1950s", "ca. 1950s"),  # unparseable dates survive a view/save round-trip
+]:
+    de.set_date(value)
+    assert de.date() == expected, (value, de.date())
+de.set_date("2019-10-19")
+assert window.editor.metadata().date == "2019-10-19"
+print("DATE FIELDS PASSED")
+
+# --- upload decoupled from the editor: progress bar + free navigation ---
+window._ask_unsaved_choice = lambda what: "discard"
+window._new_upload()
+window.editor.set_metadata(meta)
+window.editor.set_files(files)
+
+class _FakeUploadWorker:
+    canceled = False
+    def cancel(self):
+        self.canceled = True
+
+fake_worker = _FakeUploadWorker()
+window._upload_worker = fake_worker
+window._uploading_identifier = "freeebuild"
+window._upload_files = list(files)
+window._upload_total_bytes = sum(f.size for f in files)
+window._upload_sent = {}
+window._upload_row_state = {}
+window._upload_editor_live = True
+window.editor.set_uploading(True)
+window.editor.upload_bar.start(meta.title)
+window._on_upload_file_status(0, workers.FILE_UPLOADING, "")
+window._on_upload_file_progress(0, 1_300_000_000, 2_600_000_000)
+app.processEvents()
+assert window.editor.upload_bar.isVisible()
+assert window.editor.upload_bar._bar.value() == 495, window.editor.upload_bar._bar.value()
+window.grab().save(str(SHOT_DIR / "shot_uploading.png"))
+
+# browsing history during the upload is allowed now; the uploading entry gets
+# an informational banner (no "Retry"), and per-file progress is re-applied
+window._view_history_entry(failed_entry)
+app.processEvents()
+assert window.editor.is_read_only()
+assert "is uploading" in window.editor.banner._label.text()
+assert window.editor.upload_bar.isVisible()
+item0 = window.editor.files._items[0]
+assert window.editor.files._tree.itemWidget(item0, 2) is not None  # live progress bar
+window.grab().save(str(SHOT_DIR / "shot_viewing_while_uploading.png"))
+
+# back to the editor re-attaches live progress
+window._exit_viewing(restore=True)
+app.processEvents()
+assert window._upload_editor_live
+assert window.editor.upload_button.text() == "Cancel upload"
+item0 = window.editor.files._items[0]
+assert window.editor.files._tree.itemWidget(item0, 2) is not None
+
+# loading a draft detaches the editor from the upload but keeps it running
+window._apply_draft(drafts[0])
+app.processEvents()
+assert not window._upload_editor_live
+assert window.editor.upload_button.text() == "Upload"
+assert window.editor.files._add_files.isEnabled()
+assert window.editor.upload_bar.isVisible()
+
+# a second upload cannot start while one runs
+window._start_upload()
+assert "already running" in window.statusBar().currentMessage()
+
+# the bar's Cancel reaches the worker even when the editor shows a draft
+window.editor.upload_bar._cancel.click()
+assert fake_worker.canceled
+
+# failure while the editor shows something else: status message, no banner
+window._upload_failed("Connection reset by peer")
+app.processEvents()
+assert window._upload_worker is None
+assert not window.editor.upload_bar.isVisible()
+assert not window.editor.banner.isVisible()
+assert "failed" in window.statusBar().currentMessage()
+print("UPLOAD DECOUPLING PASSED")
+
 print("ALL SMOKE TESTS PASSED")
 
 # proper shutdown path

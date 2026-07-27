@@ -26,6 +26,7 @@ STATUS_KEY_ROLE = Qt.ItemDataRole.UserRole + 103  # "ok" | "err" | "warn" | "bus
 PILL_TEXT_ROLE = Qt.ItemDataRole.UserRole + 104
 DETAIL2_ROLE = Qt.ItemDataRole.UserRole + 105  # optional third row
 DETAIL2_RIGHT_ROLE = Qt.ItemDataRole.UserRole + 106  # right-aligned part of that row
+PROGRESS_ROLE = Qt.ItemDataRole.UserRole + 107  # upload progress in permille; None = no bar
 
 
 def themed_icon(name: str, fallback: QStyle.StandardPixmap | None = None) -> QIcon:
@@ -230,6 +231,25 @@ class TwoLineDelegate(QStyledItemDelegate):
                         detail2, Qt.TextElideMode.ElideRight, rect.width() - right_width
                     ),
                 )
+
+        # thin progress bar along the bottom edge (inside the bottom padding,
+        # so it works with uniform row heights)
+        progress = index.data(PROGRESS_ROLE)
+        if progress is not None:
+            track = QRectF(rect.x(), opt.rect.bottom() - 5.0, rect.width(), 3.0)
+            base = QColor(title_color)
+            base.setAlphaF(0.18)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(base)
+            painter.drawRoundedRect(track, 1.5, 1.5)
+            fill = QRectF(track)
+            fill.setWidth(track.width() * min(max(int(progress), 0), 1000) / 1000)
+            painter.setBrush(
+                opt.palette.color(QPalette.ColorRole.HighlightedText)
+                if selected
+                else opt.palette.color(QPalette.ColorRole.Highlight)
+            )
+            painter.drawRoundedRect(fill, 1.5, 1.5)
         painter.restore()
 
     def sizeHint(self, option, index) -> QSize:

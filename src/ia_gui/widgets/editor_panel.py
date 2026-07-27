@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import re
+
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QFontDatabase, QPalette
+from PySide6.QtGui import QFontDatabase, QIntValidator, QPalette
 from PySide6.QtWidgets import (
     QComboBox,
     QFormLayout,
@@ -13,6 +15,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPlainTextEdit,
+    QProgressBar,
     QPushButton,
     QScrollArea,
     QStyle,
@@ -29,6 +32,7 @@ from ia_gui.textutil import html_to_text
 from ia_gui.widgets.common import (
     accent_button_css,
     card,
+    make_secondary,
     semantic_color,
     themed_icon,
 )
@@ -65,6 +69,9 @@ class _Banner(QFrame):
         while self._buttons.count():
             widget = self._buttons.takeAt(0).widget()
             if widget:
+                # hide immediately: a widget taken out of a layout stays
+                # visible in its parent until the deferred delete runs
+                widget.hide()
                 widget.deleteLater()
         fallback = self._FALLBACKS.get(icon_name, QStyle.StandardPixmap.SP_MessageBoxInformation)
         self._icon.setPixmap(themed_icon(icon_name, fallback).pixmap(22, 22))
@@ -74,6 +81,120 @@ class _Banner(QFrame):
             button.clicked.connect(callback)
             self._buttons.addWidget(button)
         self.show()
+
+
+class _UploadBar(QFrame):
+    """Overall upload progress, shown above the form while an upload runs —
+    it stays visible when the user navigates elsewhere in the meantime."""
+
+    cancel_clicked = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFrameShape(QFrame.Shape.StyledPanel)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(12, 8, 12, 8)
+        layout.setSpacing(10)
+        self._label = QLabel()
+        layout.addWidget(self._label)
+        self._bar = QProgressBar()
+        self._bar.setRange(0, 1000)
+        self._bar.setMinimumWidth(160)
+        layout.addWidget(self._bar, 1)
+        self._detail = make_secondary(QLabel())
+        layout.addWidget(self._detail)
+        self._cancel = QPushButton("Cancel")
+        self._cancel.clicked.connect(self.cancel_clicked)
+        layout.addWidget(self._cancel)
+        self.hide()
+
+    def start(self, title: str) -> None:
+        metrics = self._label.fontMetrics()
+        self._label.setText(
+            "Uploading " + metrics.elidedText(f"“{title}”", Qt.TextElideMode.ElideMiddle, 260)
+        )
+        self._label.setToolTip(title)
+        self._bar.setValue(0)
+        self._detail.setText("")
+        self.show()
+
+    def set_progress(self, done: int, total: int, detail: str) -> None:
+        self._bar.setValue(round(done / total * 1000) if total else 0)
+        self._detail.setText(detail)
+
+
+class DateEdit(QWidget):
+    """Date as separate year / month / day fields (like the archive.org
+    uploader), producing YYYY, YYYY-MM or YYYY-MM-DD. Values that do not fit
+    that shape (e.g. "ca. 1950s") are kept verbatim until a field is edited."""
+
+    # leading YYYY[-MM[-DD]], tolerating a time suffix ("2019-10-19 14:23:11")
+    _PATTERN = re.compile(r"\s*(\d{4})(?:-(\d{1,2})(?:-(\d{1,2}))?)?([T\s].*)?$")
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._raw: str | None = None
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(6)
+
+        def field(placeholder: str, digits: int) -> QLineEdit:
+            edit = QLineEdit()
+            edit.setPlaceholderText(placeholder)
+            edit.setMaxLength(digits)
+            edit.setValidator(QIntValidator(0, 10**digits - 1, edit))
+            edit.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            edit.setMinimumHeight(30)
+            edit.setFixedWidth(edit.fontMetrics().horizontalAdvance("0" * digits) + 26)
+            edit.textEdited.connect(self._edited)
+            row.addWidget(edit)
+            return edit
+
+        self.year = field("YYYY", 4)
+        row.addWidget(make_secondary(QLabel("–")))
+        self.month = field("MM", 2)
+        row.addWidget(make_secondary(QLabel("–")))
+        self.day = field("DD", 2)
+        row.addStretch(1)
+        self.year.textEdited.connect(lambda t: self.month.setFocus() if len(t) == 4 else None)
+        self.month.textEdited.connect(lambda t: self.day.setFocus() if len(t) == 2 else None)
+        self.setToolTip("Leave month or day empty for a partial date.")
+
+    def date(self) -> str:
+        if self._raw is not None:
+            return self._raw
+        year = self.year.text().strip()
+        if not year:
+            return ""
+        out = year
+        month = self.month.text().strip()
+        if month:
+            out += "-" + month.zfill(2)
+            day = self.day.text().strip()
+            if day:
+                out += "-" + day.zfill(2)
+        return out
+
+    def set_date(self, value: str) -> None:
+        self._raw = None
+        match = self._PATTERN.match(value) if value.strip() else None
+        if value.strip() and match is None:
+            self._raw = value  # returned as-is by date() until a field is edited
+            self.setToolTip(f"Date kept verbatim (not YYYY-MM-DD): {value}")
+        else:
+            self.setToolTip("Leave month or day empty for a partial date.")
+        year, month, day = match.groups()[:3] if match else ("", "", "")
+        self.year.setText(year or "")
+        self.month.setText(month.zfill(2) if month else "")
+        self.day.setText(day.zfill(2) if day else "")
+
+    def setReadOnly(self, read_only: bool) -> None:  # matches QLineEdit's API
+        for edit in (self.year, self.month, self.day):
+            edit.setReadOnly(read_only)
+
+    def _edited(self, _text: str) -> None:
+        self._raw = None
+        self.setToolTip("Leave month or day empty for a partial date.")
 
 
 class EditorPanel(QWidget):
@@ -97,6 +218,8 @@ class EditorPanel(QWidget):
 
         self.banner = _Banner()
         outer.addWidget(self.banner)
+        self.upload_bar = _UploadBar()
+        outer.addWidget(self.upload_bar)
 
         # metadata form left, files right — like the archive.org uploader
         content = QHBoxLayout()
@@ -207,9 +330,7 @@ class EditorPanel(QWidget):
         self.creator_edit.setPlaceholderText("Creator of the content")
         optional_form.addRow("Creator", self.creator_edit)
 
-        self.date_edit = QLineEdit()
-        self.date_edit.setMinimumHeight(30)
-        self.date_edit.setPlaceholderText("YYYY, YYYY-MM or YYYY-MM-DD")
+        self.date_edit = DateEdit()
         optional_form.addRow("Date", self.date_edit)
 
         self.language_combo = QComboBox()
@@ -322,7 +443,7 @@ class EditorPanel(QWidget):
             subjects=[s.strip() for s in self.subjects_edit.text().split(",") if s.strip()],
             collection=collection or "",
             creator=self.creator_edit.text().strip(),
-            date=self.date_edit.text().strip(),
+            date=self.date_edit.date(),
             language=self.language_combo.currentText().strip(),
             license_url=self.license_selector.license_url(),
             custom=custom,
@@ -339,7 +460,7 @@ class EditorPanel(QWidget):
         else:
             self.collection_combo.setEditText(meta.collection)
         self.creator_edit.setText(meta.creator)
-        self.date_edit.setText(meta.date)
+        self.date_edit.set_date(meta.date)
         self.language_combo.setEditText(meta.language)
         self.license_selector.set_license_url(meta.license_url)
         self.custom_table.setRowCount(0)

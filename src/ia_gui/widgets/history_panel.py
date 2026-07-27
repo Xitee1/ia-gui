@@ -26,6 +26,7 @@ from ia_gui.widgets.common import (
     DETAIL2_ROLE,
     DETAIL_ROLE,
     PILL_TEXT_ROLE,
+    PROGRESS_ROLE,
     STATUS_KEY_ROLE,
     TITLE_ROLE,
     TwoLineDelegate,
@@ -132,6 +133,17 @@ class HistoryPanel(QWidget):
         self._apply_filter()
         if selected:
             self.select_identifier(selected)
+
+    def set_upload_progress(self, identifier: str, done_bytes: int, total_bytes: int) -> None:
+        """Paint overall progress onto the entry's card while it uploads.
+        Cleared automatically on the next populate()."""
+        permille = round(done_bytes / total_bytes * 1000) if total_bytes else 0
+        for row in range(self._list.count()):
+            item = self._list.item(row)
+            entry = item.data(Qt.ItemDataRole.UserRole)
+            if entry.identifier == identifier:
+                item.setData(PROGRESS_ROLE, permille)
+                return
 
     def selected_identifier(self) -> str | None:
         item = self._list.currentItem()

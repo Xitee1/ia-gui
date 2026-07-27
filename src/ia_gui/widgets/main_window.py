@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 from dataclasses import replace
 from pathlib import Path
 
@@ -22,6 +23,7 @@ from ia_gui.constants import IDENTIFIER_RE
 from ia_gui.models import Draft, HistoryEntry, ItemMetadata, Template, UploadFile
 from ia_gui.storage import Storage
 from ia_gui.widgets.account_dialog import AccountDialog
+from ia_gui.widgets.common import make_secondary
 from ia_gui.widgets.editor_panel import EditorPanel
 from ia_gui.widgets.history_panel import HistoryPanel
 from ia_gui.widgets.library_panel import LibraryPanel
@@ -32,7 +34,7 @@ class MainWindow(QMainWindow):
     def __init__(self, storage: Storage):
         super().__init__()
         self.setWindowTitle("ia-gui — Internet Archive uploader")
-        self.resize(1280, 820)
+        self.resize(1360, 880)
 
         self._storage = storage
         self._session = None
@@ -57,14 +59,22 @@ class MainWindow(QMainWindow):
         splitter.addWidget(self._pad(self.library))
         splitter.setStretchFactor(1, 1)
         splitter.setCollapsible(1, False)
-        splitter.setSizes([280, 700, 300])
+        splitter.setSizes([300, 730, 330])
         self.setCentralWidget(splitter)
 
         self._build_menu()
-        self._account_label = QLabel()
+        self._account_label = make_secondary(QLabel())
         self.statusBar().addPermanentWidget(self._account_label)
 
+        self._ident_timer = QTimer(self)
+        self._ident_timer.setSingleShot(True)
+        self._ident_timer.setInterval(900)
+        self._ident_timer.timeout.connect(self._auto_check_identifier)
+        self.editor.identifier_edit.textEdited.connect(lambda _t: self._ident_timer.start())
+        self.editor.title_edit.textEdited.connect(lambda _t: self._ident_timer.start())
+
         # panel signals
+        self.history.new_upload_requested.connect(self._new_upload)
         self.history.entry_activated.connect(self._view_history_entry)
         self.history.refresh_requested.connect(self._refresh_ia_history)
         self.history.remove_requested.connect(self._remove_history_entry)
@@ -84,6 +94,7 @@ class MainWindow(QMainWindow):
         self._reload_library()
         self._reload_history_list()
         self._load_session()
+        self._baseline = self._form_fingerprint()
         if self._session is not None and ia_client.is_configured(self._session):
             QTimer.singleShot(0, self._refresh_ia_history)
 
@@ -103,9 +114,58 @@ class MainWindow(QMainWindow):
 
         host = QWidget()
         layout = QVBoxLayout(host)
-        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setContentsMargins(10, 10, 10, 10)
         layout.addWidget(widget)
         return host
+
+    # ---------------- unsaved-changes tracking ----------------
+
+    @staticmethod
+    def _fingerprint(meta: ItemMetadata, files: list[UploadFile]) -> str:
+        return meta.to_json() + "|" + json.dumps([[f.path, f.remote_name] for f in files])
+
+    def _form_fingerprint(self) -> str:
+        return self._fingerprint(self.editor.metadata(), self.editor.files.files())
+
+    def _form_dirty(self) -> bool:
+        """True if the editor (or, while viewing history, the state it will
+        return to) differs from the last loaded/saved state."""
+        if self._viewing is not None and self._snapshot is not None:
+            current = self._fingerprint(*self._snapshot)
+        else:
+            current = self._form_fingerprint()
+        return current != self._baseline
+
+    def _confirm_replace(self, what: str) -> bool:
+        if not self._form_dirty():
+            return True
+        choice = self._ask_unsaved_choice(what)
+        if choice == "save":
+            if self._viewing is not None and self._snapshot is not None:
+                meta, files = self._snapshot
+            else:
+                meta, files = self.editor.metadata(), self.editor.files.files()
+            return self._save_form_as_draft(meta, files)
+        return choice == "discard"
+
+    def _ask_unsaved_choice(self, what: str) -> str:
+        """Three-way dialog; returns "save", "discard" or "cancel"."""
+        box = QMessageBox(self)
+        box.setWindowTitle("Unsaved changes")
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setText("The form has unsaved changes.")
+        box.setInformativeText(f"Loading {what} will replace the current form.")
+        save_button = box.addButton("Save as draft", QMessageBox.ButtonRole.AcceptRole)
+        discard_button = box.addButton("Discard", QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(save_button)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is save_button:
+            return "save"
+        if clicked is discard_button:
+            return "discard"
+        return "cancel"
 
     # ---------------- menu / session ----------------
 
@@ -219,6 +279,10 @@ class MainWindow(QMainWindow):
             )
             return
         if self._viewing is None:
+            # Warn right when leaving an edited form, not on the next action.
+            if not self._confirm_replace(f"history item “{entry.title}”"):
+                self.history.clear_selection()
+                return
             self._snapshot = (self.editor.metadata(), self.editor.files.files())
         self._viewing = entry
         self.editor.set_read_only(True)
@@ -350,11 +414,14 @@ class MainWindow(QMainWindow):
         if self._upload_worker is not None:
             self.statusBar().showMessage("An upload is running — please wait.", 6000)
             return
+        if not self._confirm_replace(f"template “{template.name}”"):
+            return
         if self._viewing is not None:
             self._exit_viewing(restore=True)
         self._selected_template = template
         self.editor.set_metadata(template.meta)  # keeps the current files
         self.editor.set_template_selected(template.name)
+        self._baseline = self._form_fingerprint()
         self._reload_library()
         self.statusBar().showMessage(
             f"Template “{template.name}” applied — files were kept.", 6000
@@ -364,11 +431,14 @@ class MainWindow(QMainWindow):
         if self._upload_worker is not None:
             self.statusBar().showMessage("An upload is running — please wait.", 6000)
             return
+        if not self._confirm_replace(f"draft “{draft.name}”"):
+            return
         if self._viewing is not None:
             self._exit_viewing(restore=False)
         self._current_draft = draft
         self.editor.set_metadata(draft.meta)
         self.editor.set_files(draft.files)
+        self._baseline = self._form_fingerprint()
         missing = [f.remote_name for f in draft.files if not f.exists]
         if missing:
             self.statusBar().showMessage(
@@ -379,24 +449,29 @@ class MainWindow(QMainWindow):
         self._reload_library()
 
     def _save_draft(self) -> None:
-        meta = self.editor.metadata()
-        files = self.editor.files.files()
+        self._save_form_as_draft(self.editor.metadata(), self.editor.files.files())
+
+    def _save_form_as_draft(self, meta: ItemMetadata, files: list[UploadFile]) -> bool:
+        """Save or update a draft from the given form state; False if canceled."""
         if self._current_draft is not None:
             self._storage.update_draft(
                 self._current_draft.id, self._current_draft.name, meta, files
             )
+            self._current_draft = replace(self._current_draft, meta=meta, files=files)
             self.statusBar().showMessage(f"Draft “{self._current_draft.name}” updated.", 6000)
         else:
             default = meta.title or meta.identifier or "Untitled draft"
             name, ok = QInputDialog.getText(self, "Save draft", "Draft name:", text=default)
             if not ok or not name.strip():
-                return
+                return False
             draft_id = self._storage.add_draft(name.strip(), meta, files)
             self._current_draft = Draft(
                 id=draft_id, name=name.strip(), meta=meta, files=files, updated_at=""
             )
             self.statusBar().showMessage(f"Draft “{name.strip()}” saved.", 6000)
+        self._baseline = self._fingerprint(meta, files)
         self._reload_library()
+        return True
 
     def _save_template(self) -> None:
         if self._selected_template is None:
@@ -404,6 +479,7 @@ class MainWindow(QMainWindow):
         meta = self.editor.metadata()
         self._storage.update_template(self._selected_template.id, meta)
         self.statusBar().showMessage(f"Template “{self._selected_template.name}” updated.", 6000)
+        self._baseline = self._form_fingerprint()
         self._reload_library()
 
     def _save_new_template(self) -> None:
@@ -419,6 +495,7 @@ class MainWindow(QMainWindow):
             id=template_id, name=name.strip(), meta=meta, updated_at=""
         )
         self.editor.set_template_selected(name.strip())
+        self._baseline = self._form_fingerprint()
         self._reload_library()
         self.statusBar().showMessage(f"Template “{name.strip()}” saved.", 6000)
 
@@ -452,14 +529,27 @@ class MainWindow(QMainWindow):
         if self._upload_worker is not None:
             self.statusBar().showMessage("An upload is running — please wait.", 6000)
             return
+        if not self._confirm_replace("an empty form"):
+            return
         self._exit_viewing(restore=False)
         self._selected_template = None
         self._current_draft = None
         self.editor.clear_form()
         self.editor.set_template_selected(None)
+        self._baseline = self._form_fingerprint()
         self._reload_library()
 
     # ---------------- identifier check ----------------
+
+    def _auto_check_identifier(self) -> None:
+        """Debounced check while typing (title or identifier edits)."""
+        if self.editor.is_read_only() or self._session is None:
+            return
+        identifier = self.editor.effective_identifier()
+        if not identifier:
+            self.editor.set_identifier_status("")
+            return
+        self._check_identifier(identifier)
 
     def _check_identifier(self, identifier: str) -> None:
         if not identifier:
@@ -467,7 +557,8 @@ class MainWindow(QMainWindow):
             return
         if not IDENTIFIER_RE.match(identifier):
             self.editor.set_identifier_status(
-                "invalid — use a–z, 0–9, -._ (min. 5 characters, starting with a letter or digit)"
+                "invalid — use a–z, 0–9, -._ (min. 5 characters, starting with a letter or digit)",
+                "err",
             )
             return
         if self._session is None:
@@ -475,13 +566,18 @@ class MainWindow(QMainWindow):
             return
         session = self._session
         self.editor.check_button.setEnabled(False)
-        self.editor.set_identifier_status("checking…")
+        self.editor.set_identifier_status("checking…", "busy")
 
-        def done(available: object) -> None:
+        def done(available: object, checked: str = identifier) -> None:
             self.editor.check_button.setEnabled(True)
-            self.editor.set_identifier_status(
-                "available ✓" if available else "already taken — uploading would add files to it"
-            )
+            if checked != self.editor.effective_identifier():
+                return  # user typed on; a newer check is scheduled
+            if available:
+                self.editor.set_identifier_status("available ✓", "ok")
+            else:
+                self.editor.set_identifier_status(
+                    "already taken — uploading would add files to it", "warn"
+                )
 
         self._spawn(
             lambda: ia_client.identifier_available(session, identifier),
@@ -579,6 +675,7 @@ class MainWindow(QMainWindow):
         )
         self._storage.upsert_history(entry)
         self._reload_history_list()
+        self._baseline = self._fingerprint(meta, files)
 
         self.editor.banner.hide()
         self.editor.files.reset_progress()

@@ -1,22 +1,29 @@
-"""File selection area: drag & drop list with per-file progress."""
+"""File selection area: a Dolphin-like folder tree with drag & drop,
+per-file progress and system file icons.
+
+Internally the files stay a flat list (upload order, worker row indices);
+the tree is only a view built from the remote names' folder structure.
+"""
 
 from __future__ import annotations
 
 import os
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtGui import QPainter
+from PySide6.QtCore import QFileInfo, Qt, Signal
+from PySide6.QtGui import QBrush, QIcon, QPainter, QPalette
 from PySide6.QtWidgets import (
     QFileDialog,
+    QFileIconProvider,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
-    QListWidget,
-    QListWidgetItem,
     QProgressBar,
     QPushButton,
     QStyle,
     QToolButton,
+    QTreeWidget,
+    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -24,11 +31,11 @@ from PySide6.QtWidgets import (
 from ia_gui import workers
 from ia_gui.constants import human_size
 from ia_gui.models import UploadFile
-from ia_gui.widgets.common import themed_icon
+from ia_gui.widgets.common import make_secondary, themed_icon
+
+_INDEX_ROLE = Qt.ItemDataRole.UserRole + 1
 
 _STATUS_ICONS = {
-    workers.FILE_HASHING: ("edit-find", QStyle.StandardPixmap.SP_BrowserReload),
-    workers.FILE_UPLOADING: ("go-up", QStyle.StandardPixmap.SP_ArrowUp),
     workers.FILE_DONE: ("dialog-ok-apply", QStyle.StandardPixmap.SP_DialogApplyButton),
     workers.FILE_SKIPPED: ("dialog-ok", QStyle.StandardPixmap.SP_DialogOkButton),
     workers.FILE_FAILED: ("dialog-error", QStyle.StandardPixmap.SP_MessageBoxCritical),
@@ -43,16 +50,17 @@ _STATUS_TEXT = {
 }
 
 
-class _DropList(QListWidget):
+class _DropTree(QTreeWidget):
     paths_dropped = Signal(list)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setAcceptDrops(True)
-        self.setSelectionMode(QListWidget.SelectionMode.NoSelection)
+        self.setSelectionMode(QTreeWidget.SelectionMode.NoSelection)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.setMinimumHeight(96)
+        self.setMinimumHeight(120)
         self.setAlternatingRowColors(True)
+        self.setIndentation(16)
 
     def dragEnterEvent(self, event) -> None:
         if self.isEnabled() and event.mimeData().hasUrls():
@@ -70,10 +78,9 @@ class _DropList(QListWidget):
 
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
-        if self.count() == 0:
+        if self.topLevelItemCount() == 0:
             painter = QPainter(self.viewport())
-            color = self.palette().placeholderText().color()
-            painter.setPen(color)
+            painter.setPen(self.palette().placeholderText().color())
             hint = (
                 "Drop files or folders here,\nor use the buttons below."
                 if self.acceptDrops()
@@ -82,78 +89,8 @@ class _DropList(QListWidget):
             painter.drawText(self.viewport().rect(), Qt.AlignmentFlag.AlignCenter, hint)
 
 
-class _FileRow(QWidget):
-    remove_clicked = Signal()
-
-    def __init__(self, upload_file: UploadFile, parent=None):
-        super().__init__(parent)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(6, 4, 6, 4)
-        layout.setSpacing(2)
-
-        top = QHBoxLayout()
-        top.setSpacing(8)
-        self._status_icon = QLabel()
-        self._status_icon.setFixedSize(QSize(16, 16))
-        top.addWidget(self._status_icon)
-
-        name = QLabel(upload_file.remote_name)
-        if upload_file.remote:
-            name.setToolTip("Stored on archive.org — no local copy known.")
-        elif upload_file.exists:
-            name.setToolTip(upload_file.path)
-        else:
-            name.setText(upload_file.remote_name + "  (file not found)")
-            name.setToolTip(f"{upload_file.path}\n\nThis file no longer exists on disk.")
-        top.addWidget(name, 1)
-
-        size = QLabel(human_size(upload_file.size))
-        size.setEnabled(False)  # renders in the theme's subdued text color
-        top.addWidget(size)
-
-        self._remove = QToolButton()
-        self._remove.setIcon(themed_icon("list-remove", QStyle.StandardPixmap.SP_DialogCloseButton))
-        self._remove.setAutoRaise(True)
-        self._remove.setToolTip("Remove from upload")
-        self._remove.clicked.connect(self.remove_clicked)
-        if upload_file.remote:
-            self._remove.hide()
-        top.addWidget(self._remove)
-        layout.addLayout(top)
-
-        self._bar = QProgressBar()
-        self._bar.setRange(0, 1000)
-        self._bar.setMaximumHeight(14)
-        self._bar.hide()
-        layout.addWidget(self._bar)
-
-    def set_removable(self, removable: bool) -> None:
-        self._remove.setEnabled(removable)
-
-    def set_progress(self, sent: int, total: int) -> None:
-        self._bar.show()
-        self._bar.setValue(round(sent / total * 1000) if total else 0)
-
-    def set_status(self, status: str, detail: str) -> None:
-        icon_name, fallback = _STATUS_ICONS[status]
-        self._status_icon.setPixmap(themed_icon(icon_name, fallback).pixmap(16, 16))
-        tooltip = _STATUS_TEXT[status]
-        if detail:
-            tooltip += f"\n{detail}"
-        self._status_icon.setToolTip(tooltip)
-        if status == workers.FILE_DONE:
-            self._bar.show()
-            self._bar.setValue(1000)
-
-    def clear_status(self) -> None:
-        self._status_icon.clear()
-        self._status_icon.setToolTip("")
-        self._bar.hide()
-        self._bar.setValue(0)
-
-
 class FilesSection(QWidget):
-    """The whole files block: drop list, add buttons, total size."""
+    """The whole files block: folder tree, add buttons, total size."""
 
     files_changed = Signal()
 
@@ -161,28 +98,41 @@ class FilesSection(QWidget):
         super().__init__(parent)
         self._files: list[UploadFile] = []
         self._locked = False
+        self._items: dict[int, QTreeWidgetItem] = {}
+        self._remove_buttons: list[QToolButton] = []
+        self._icons = QFileIconProvider()
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
 
-        self._list = _DropList()
-        self._list.paths_dropped.connect(self.add_paths)
-        layout.addWidget(self._list)
+        self._tree = _DropTree()
+        self._tree.setHeaderLabels(["Name", "Size", "", ""])
+        header = self._tree.header()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
+        self._tree.setColumnWidth(2, 110)
+        self._tree.setColumnWidth(3, 34)
+        self._tree.paths_dropped.connect(self.add_paths)
+        layout.addWidget(self._tree, 1)
 
         buttons = QHBoxLayout()
         self._add_files = QPushButton(
             themed_icon("document-open", QStyle.StandardPixmap.SP_DialogOpenButton), "Add files…"
         )
+        self._add_files.setMinimumHeight(30)
         self._add_files.clicked.connect(self._pick_files)
         self._add_folder = QPushButton(
             themed_icon("folder-open", QStyle.StandardPixmap.SP_DirOpenIcon), "Add folder…"
         )
+        self._add_folder.setMinimumHeight(30)
         self._add_folder.clicked.connect(self._pick_folder)
         buttons.addWidget(self._add_files)
         buttons.addWidget(self._add_folder)
         buttons.addStretch(1)
-        self._total = QLabel("")
-        self._total.setEnabled(False)
+        self._total = make_secondary(QLabel(""))
         buttons.addWidget(self._total)
         layout.addLayout(buttons)
 
@@ -224,20 +174,43 @@ class FilesSection(QWidget):
     # ---------------- upload feedback ----------------
 
     def set_file_progress(self, row: int, sent: int, total: int) -> None:
-        widget = self._row_widget(row)
-        if widget:
-            widget.set_progress(sent, total)
+        item = self._items.get(row)
+        if item is None:
+            return
+        bar = self._tree.itemWidget(item, 2)
+        if bar is None:
+            bar = QProgressBar()
+            bar.setRange(0, 1000)
+            bar.setMaximumHeight(14)
+            self._tree.setItemWidget(item, 2, bar)
+        bar.setValue(round(sent / total * 1000) if total else 0)
 
     def set_file_status(self, row: int, status: str, detail: str) -> None:
-        widget = self._row_widget(row)
-        if widget:
-            widget.set_status(status, detail)
+        item = self._items.get(row)
+        if item is None:
+            return
+        tooltip = _STATUS_TEXT.get(status, status)
+        if detail:
+            tooltip += f"\n{detail}"
+        item.setToolTip(2, tooltip)
+        if status == workers.FILE_HASHING:
+            item.setText(2, "checking…")
+        elif status == workers.FILE_UPLOADING:
+            item.setText(2, "")
+        elif status == workers.FILE_DONE and self._tree.itemWidget(item, 2) is not None:
+            self._tree.itemWidget(item, 2).setValue(1000)
+        else:
+            self._tree.removeItemWidget(item, 2)
+            item.setText(2, "")
+            icon_name, fallback = _STATUS_ICONS[status]
+            item.setIcon(2, themed_icon(icon_name, fallback))
 
     def reset_progress(self) -> None:
-        for row in range(self._list.count()):
-            widget = self._row_widget(row)
-            if widget:
-                widget.clear_status()
+        for item in self._items.values():
+            self._tree.removeItemWidget(item, 2)
+            item.setIcon(2, QIcon())
+            item.setText(2, "")
+            item.setToolTip(2, "")
 
     # ---------------- state ----------------
 
@@ -245,28 +218,88 @@ class FilesSection(QWidget):
         self._locked = locked
         self._add_files.setEnabled(not locked)
         self._add_folder.setEnabled(not locked)
-        self._list.setAcceptDrops(not locked)
-        for row in range(self._list.count()):
-            widget = self._row_widget(row)
-            if widget:
-                widget.set_removable(not locked)
+        self._tree.setAcceptDrops(not locked)
+        for button in self._remove_buttons:
+            button.setEnabled(not locked)
 
     # ---------------- internals ----------------
 
-    def _row_widget(self, row: int) -> _FileRow | None:
-        item = self._list.item(row)
-        return self._list.itemWidget(item) if item else None
-
     def _rebuild(self) -> None:
-        self._list.clear()
+        self._tree.clear()
+        self._items = {}
+        self._remove_buttons = []
+
+        root: dict = {"dirs": {}, "files": []}
         for index, f in enumerate(self._files):
-            item = QListWidgetItem()
-            widget = _FileRow(f)
-            widget.remove_clicked.connect(lambda index=index: self._remove_at(index))
-            widget.set_removable(not self._locked)
-            item.setSizeHint(widget.sizeHint())
-            self._list.addItem(item)
-            self._list.setItemWidget(item, widget)
+            parts = f.remote_name.split("/")
+            node = root
+            for part in parts[:-1]:
+                node = node["dirs"].setdefault(part, {"dirs": {}, "files": []})
+            node["files"].append((index, f, parts[-1]))
+
+        folder_icon = self._icons.icon(QFileIconProvider.IconType.Folder)
+        generic_icon = self._icons.icon(QFileIconProvider.IconType.File)
+        muted = self.palette().color(QPalette.ColorRole.Text)
+        muted.setAlphaF(0.7)
+        muted_brush = QBrush(muted)
+
+        def add_item(parent: QTreeWidgetItem | None, item: QTreeWidgetItem) -> None:
+            if parent is None:
+                self._tree.addTopLevelItem(item)
+            else:
+                parent.addChild(item)
+
+        def build(node: dict, parent: QTreeWidgetItem | None) -> tuple[int, bool, list[int]]:
+            total = 0
+            has_remote = False
+            indices: list[int] = []
+            for name in sorted(node["dirs"], key=str.lower):
+                item = QTreeWidgetItem([name])
+                item.setIcon(0, folder_icon)
+                add_item(parent, item)
+                sub_total, sub_remote, sub_indices = build(node["dirs"][name], item)
+                item.setText(1, human_size(sub_total))
+                item.setTextAlignment(
+                    1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+                )
+                item.setForeground(1, muted_brush)
+                if sub_indices and not sub_remote:
+                    self._add_remove_button(item, sub_indices, "Remove folder from upload")
+                total += sub_total
+                has_remote |= sub_remote
+                indices += sub_indices
+            for index, f, basename in sorted(node["files"], key=lambda t: t[2].lower()):
+                label = basename
+                if not f.remote and not f.exists:
+                    label += "  (file not found)"
+                item = QTreeWidgetItem([label])
+                if f.remote:
+                    item.setIcon(0, generic_icon)
+                    item.setToolTip(0, "Stored on archive.org — no local copy known.")
+                elif f.exists:
+                    item.setIcon(0, self._icons.icon(QFileInfo(f.path)))
+                    item.setToolTip(0, f.path)
+                else:
+                    item.setIcon(0, generic_icon)
+                    item.setToolTip(0, f"{f.path}\n\nThis file no longer exists on disk.")
+                item.setData(0, _INDEX_ROLE, index)
+                item.setText(1, human_size(f.size))
+                item.setTextAlignment(
+                    1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+                )
+                item.setForeground(1, muted_brush)
+                add_item(parent, item)
+                self._items[index] = item
+                if not f.remote:
+                    self._add_remove_button(item, [index], "Remove from upload")
+                total += f.size
+                has_remote |= f.remote
+                indices.append(index)
+            return total, has_remote, indices
+
+        build(root, None)
+        self._tree.expandAll()
+
         count = len(self._files)
         self._total.setText(
             f"{count} file{'s' if count != 1 else ''} · {human_size(self.total_bytes())}"
@@ -275,10 +308,23 @@ class FilesSection(QWidget):
         )
         self.files_changed.emit()
 
-    def _remove_at(self, index: int) -> None:
-        if 0 <= index < len(self._files):
-            del self._files[index]
-            self._rebuild()
+    def _add_remove_button(self, item: QTreeWidgetItem, indices: list[int], tooltip: str) -> None:
+        button = QToolButton()
+        button.setIcon(themed_icon("list-remove", QStyle.StandardPixmap.SP_DialogCloseButton))
+        button.setAutoRaise(True)
+        button.setToolTip(tooltip)
+        button.setEnabled(not self._locked)
+        button.clicked.connect(lambda _=False, indices=list(indices): self._remove_indices(indices))
+        self._remove_buttons.append(button)
+        self._tree.setItemWidget(item, 3, button)
+
+    def _remove_indices(self, indices: list[int]) -> None:
+        if self._locked:
+            return
+        for index in sorted(set(indices), reverse=True):
+            if 0 <= index < len(self._files):
+                del self._files[index]
+        self._rebuild()
 
     def _pick_files(self) -> None:
         paths, _ = QFileDialog.getOpenFileNames(self, "Add files to upload")

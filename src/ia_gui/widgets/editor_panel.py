@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Signal
-from PySide6.QtGui import QFontDatabase
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QFontDatabase, QPalette
 from PySide6.QtWidgets import (
     QComboBox,
     QFormLayout,
     QFrame,
-    QGroupBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -27,7 +26,12 @@ from PySide6.QtWidgets import (
 from ia_gui.constants import COLLECTIONS, LANGUAGES, slugify_identifier
 from ia_gui.models import ItemMetadata, UploadFile
 from ia_gui.textutil import html_to_text
-from ia_gui.widgets.common import themed_icon
+from ia_gui.widgets.common import (
+    accent_button_css,
+    card,
+    semantic_color,
+    themed_icon,
+)
 from ia_gui.widgets.files_section import FilesSection
 from ia_gui.widgets.license_selector import LicenseSelector
 
@@ -39,7 +43,8 @@ class _Banner(QFrame):
         super().__init__(parent)
         self.setFrameShape(QFrame.Shape.StyledPanel)
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(10, 6, 10, 6)
+        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setSpacing(10)
         self._icon = QLabel()
         layout.addWidget(self._icon)
         self._label = QLabel()
@@ -84,6 +89,7 @@ class EditorPanel(QWidget):
         self._read_only = False
         self._uploading = False
         self._ident_status = ""
+        self._ident_kind = ""
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -92,38 +98,60 @@ class EditorPanel(QWidget):
         self.banner = _Banner()
         outer.addWidget(self.banner)
 
+        # metadata form left, files right — like the archive.org uploader
+        content = QHBoxLayout()
+        content.setSpacing(12)
+        outer.addLayout(content, 1)
+
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         form_host = QWidget()
         scroll.setWidget(form_host)
-        outer.addWidget(scroll, 1)
+        content.addWidget(scroll, 3)
 
         column = QVBoxLayout(form_host)
-        column.setContentsMargins(0, 0, 6, 0)
-        column.setSpacing(10)
+        column.setContentsMargins(0, 2, 8, 6)
+        column.setSpacing(14)
+
+        accent = self.palette().color(QPalette.ColorRole.Highlight).name()
+
+        def req_label(text: str) -> QLabel:
+            label = QLabel(f"{text} <span style='color:{accent}'>*</span>")
+            label.setToolTip("Required")
+            return label
+
+        def form_layout() -> QFormLayout:
+            form = QFormLayout()
+            form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+            form.setContentsMargins(0, 0, 0, 0)
+            form.setVerticalSpacing(10)
+            form.setHorizontalSpacing(16)
+            return form
 
         mono = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
 
-        # ----- files -----
-        files_group = QGroupBox("Files")
-        files_layout = QVBoxLayout(files_group)
+        # ----- files (right column) -----
+        files_card, files_layout = card("Files", "drag & drop")
+        files_card.setMinimumWidth(300)
         self.files = FilesSection()
-        files_layout.addWidget(self.files)
-        column.addWidget(files_group)
+        files_layout.addWidget(self.files, 1)
+        content.addWidget(files_card, 2)
 
         # ----- required metadata -----
-        required = QGroupBox("Required")
-        form = QFormLayout(required)
-        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+        required_card, required_layout = card("Required")
+        form = form_layout()
+        required_layout.addLayout(form)
 
         self.title_edit = QLineEdit()
+        self.title_edit.setMinimumHeight(30)
         self.title_edit.setPlaceholderText("Item title")
         self.title_edit.textChanged.connect(self._title_changed)
-        form.addRow("&Title:", self.title_edit)
+        form.addRow(req_label("Title"), self.title_edit)
 
         ident_row = QHBoxLayout()
         self.identifier_edit = QLineEdit()
+        self.identifier_edit.setMinimumHeight(30)
         self.identifier_edit.setFont(mono)
         self.identifier_edit.setPlaceholderText("leave empty to derive from title")
         self.identifier_edit.textChanged.connect(self._identifier_changed)
@@ -141,19 +169,20 @@ class EditorPanel(QWidget):
         ident_column.setSpacing(2)
         ident_column.addLayout(ident_row)
         self.identifier_note = QLabel()
-        self.identifier_note.setEnabled(False)
+        self.identifier_note.setTextFormat(Qt.TextFormat.RichText)
         ident_column.addWidget(self.identifier_note)
-        form.addRow("&Identifier:", ident_host)
+        form.addRow(req_label("Identifier"), ident_host)
 
         self.description_edit = QPlainTextEdit()
         self.description_edit.setPlaceholderText("What is this item? Where does it come from?")
-        self.description_edit.setMinimumHeight(90)
-        self.description_edit.setMaximumHeight(180)
-        form.addRow("&Description:", self.description_edit)
+        self.description_edit.setMinimumHeight(120)
+        self.description_edit.setMaximumHeight(240)
+        form.addRow(req_label("Description"), self.description_edit)
 
         self.subjects_edit = QLineEdit()
+        self.subjects_edit.setMinimumHeight(30)
         self.subjects_edit.setPlaceholderText("comma-separated, e.g. minecraft, backup, german")
-        form.addRow("&Subject tags:", self.subjects_edit)
+        form.addRow(req_label("Subject tags"), self.subjects_edit)
 
         self.collection_combo = QComboBox()
         self.collection_combo.setEditable(True)
@@ -161,38 +190,43 @@ class EditorPanel(QWidget):
         self.collection_combo.addItem("", "")
         for label, ident, _mediatype in COLLECTIONS:
             self.collection_combo.addItem(label, ident)
+        self.collection_combo.setMinimumHeight(30)
         self.collection_combo.lineEdit().setPlaceholderText(
             "pick one, or type a collection identifier"
         )
-        form.addRow("&Collection:", self.collection_combo)
-        column.addWidget(required)
+        form.addRow(req_label("Collection"), self.collection_combo)
+        column.addWidget(required_card)
 
         # ----- optional metadata -----
-        optional = QGroupBox("Optional")
-        optional_form = QFormLayout(optional)
-        optional_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+        optional_card, optional_layout = card("Optional")
+        optional_form = form_layout()
+        optional_layout.addLayout(optional_form)
 
         self.creator_edit = QLineEdit()
+        self.creator_edit.setMinimumHeight(30)
         self.creator_edit.setPlaceholderText("Creator of the content")
-        optional_form.addRow("C&reator:", self.creator_edit)
+        optional_form.addRow("Creator", self.creator_edit)
 
         self.date_edit = QLineEdit()
+        self.date_edit.setMinimumHeight(30)
         self.date_edit.setPlaceholderText("YYYY, YYYY-MM or YYYY-MM-DD")
-        optional_form.addRow("D&ate:", self.date_edit)
+        optional_form.addRow("Date", self.date_edit)
 
         self.language_combo = QComboBox()
+        self.language_combo.setMinimumHeight(30)
         self.language_combo.setEditable(True)
         self.language_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         self.language_combo.addItems(LANGUAGES)
-        optional_form.addRow("&Language:", self.language_combo)
+        optional_form.addRow("Language", self.language_combo)
 
         self.license_selector = LicenseSelector()
-        optional_form.addRow("License:", self.license_selector)
-        column.addWidget(optional)
+        optional_form.addRow("License", self.license_selector)
+        column.addWidget(optional_card)
 
         # ----- custom metadata -----
-        custom = QGroupBox("Additional metadata")
-        custom_layout = QVBoxLayout(custom)
+        custom_card, custom_layout = card(
+            "Additional metadata", "any key : value pair the item should carry"
+        )
         self.custom_table = QTableWidget(0, 2)
         self.custom_table.setHorizontalHeaderLabels(["Key", "Value"])
         self.custom_table.horizontalHeader().setSectionResizeMode(
@@ -220,11 +254,13 @@ class EditorPanel(QWidget):
         custom_buttons.addWidget(self._remove_row)
         custom_buttons.addStretch(1)
         custom_layout.addLayout(custom_buttons)
-        column.addWidget(custom)
+        column.addWidget(custom_card)
         column.addStretch(1)
 
         # ----- actions -----
         actions = QHBoxLayout()
+        actions.setSpacing(8)
+        actions.setContentsMargins(0, 6, 0, 0)
         self.save_draft_button = QPushButton(
             themed_icon("document-save", QStyle.StandardPixmap.SP_DialogSaveButton), "Save draft"
         )
@@ -246,8 +282,17 @@ class EditorPanel(QWidget):
             themed_icon("go-up", QStyle.StandardPixmap.SP_ArrowUp), "Upload"
         )
         self.upload_button.setDefault(True)
+        self.upload_button.setStyleSheet(accent_button_css(self))
+        self.upload_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.upload_button.clicked.connect(self._upload_or_cancel)
         actions.addWidget(self.upload_button)
+        for button in (
+            self.save_draft_button,
+            self.save_template_button,
+            self.save_new_template_button,
+            self.upload_button,
+        ):
+            button.setMinimumHeight(32)
         outer.addLayout(actions)
 
         self._identifier_changed()
@@ -370,8 +415,10 @@ class EditorPanel(QWidget):
             f"Update template “{name}”" if name else "Select a template first"
         )
 
-    def set_identifier_status(self, text: str) -> None:
+    def set_identifier_status(self, text: str, kind: str = "") -> None:
+        """kind: "" (neutral), "ok", "warn", "err" or "busy" — colors the text."""
         self._ident_status = text
+        self._ident_kind = kind
         self._identifier_changed()
 
     # ---------------- internals ----------------
@@ -388,13 +435,15 @@ class EditorPanel(QWidget):
 
     def _identifier_changed(self) -> None:
         ident = self.effective_identifier()
-        status = self._ident_status
+        c = self.palette().color(QPalette.ColorRole.WindowText)
+        neutral = f"rgba({c.red()},{c.green()},{c.blue()},0.66)"
         parts = []
         if ident:
-            parts.append(f"archive.org/details/{ident}")
-        if status:
-            parts.append(status)
-        self.identifier_note.setText("   ·   ".join(parts))
+            parts.append(f"<span style='color:{neutral}'>archive.org/details/{ident}</span>")
+        if self._ident_status:
+            color = semantic_color(self._ident_kind, self).name() if self._ident_kind else neutral
+            parts.append(f"<span style='color:{color}'>{self._ident_status}</span>")
+        self.identifier_note.setText("&nbsp;&nbsp;·&nbsp;&nbsp;".join(parts))
 
     def _add_custom_row(self) -> None:
         row = self.custom_table.rowCount()

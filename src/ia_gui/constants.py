@@ -65,8 +65,8 @@ def human_size(num_bytes: int | float | None) -> str:
     if num_bytes is None:
         return ""
     size = float(num_bytes)
-    for unit in ("B", "KB", "MB", "GB", "TB"):
-        if size < 1024 or unit == "TB":
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if size < 1024 or unit == "TiB":
             if unit == "B":
                 return f"{int(size)} {unit}"
             return f"{size:.1f} {unit}"

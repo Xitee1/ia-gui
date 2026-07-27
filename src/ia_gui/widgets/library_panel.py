@@ -19,7 +19,14 @@ from PySide6.QtWidgets import (
 )
 
 from ia_gui.models import Draft, Template
-from ia_gui.widgets.common import DETAIL_ROLE, TITLE_ROLE, TwoLineDelegate, themed_icon
+from ia_gui.widgets.common import (
+    DETAIL_ROLE,
+    TITLE_ROLE,
+    TwoLineDelegate,
+    make_heading,
+    make_secondary,
+    themed_icon,
+)
 
 
 class _LibraryList(QWidget):
@@ -40,25 +47,20 @@ class _LibraryList(QWidget):
         self.list.setItemDelegate(TwoLineDelegate(self.list))
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.list.setUniformItemSizes(True)
-        self.list.itemDoubleClicked.connect(self._load_item)
+        self.list.itemClicked.connect(self._load_item)
         self.list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.list.customContextMenuRequested.connect(self._context_menu)
         layout.addWidget(self.list, 1)
 
-        hint = QLabel(f"Double-click a {kind} to fill the form.")
-        hint.setEnabled(False)
+        hint = make_secondary(QLabel(f"Click a {kind} to fill the form."))
         hint.setWordWrap(True)
         layout.addWidget(hint)
 
         buttons = QHBoxLayout()
-        load = QPushButton(
-            themed_icon("document-open", QStyle.StandardPixmap.SP_DialogOpenButton), "Load"
-        )
-        load.clicked.connect(lambda: self._load_item(self.list.currentItem()))
-        buttons.addWidget(load)
         delete = QPushButton(
             themed_icon("edit-delete", QStyle.StandardPixmap.SP_TrashIcon), "Delete"
         )
+        delete.setMinimumHeight(30)
         delete.clicked.connect(self._delete_item)
         buttons.addWidget(delete)
         buttons.addStretch(1)
@@ -143,17 +145,13 @@ class LibraryPanel(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
 
-        header = QLabel("Library")
-        font = header.font()
-        font.setBold(True)
-        header.setFont(font)
-        layout.addWidget(header)
+        layout.addWidget(make_heading(QLabel("Library")))
 
         self._tabs = QTabWidget()
         self.templates = _LibraryList("template")
         self.drafts = _LibraryList("draft")
-        self._tabs.addTab(self.templates, "Templates")
         self._tabs.addTab(self.drafts, "Drafts")
+        self._tabs.addTab(self.templates, "Templates")
         layout.addWidget(self._tabs, 1)
 
         self.templates.load_requested.connect(self.template_load_requested)

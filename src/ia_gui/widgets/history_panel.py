@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMenu,
+    QPushButton,
     QStyle,
     QToolButton,
     QVBoxLayout,
@@ -20,17 +21,26 @@ from PySide6.QtWidgets import (
 from ia_gui import models
 from ia_gui.constants import human_size
 from ia_gui.models import HistoryEntry
-from ia_gui.widgets.common import DETAIL_ROLE, TITLE_ROLE, TwoLineDelegate, themed_icon
+from ia_gui.widgets.common import (
+    DETAIL_ROLE,
+    PILL_TEXT_ROLE,
+    STATUS_KEY_ROLE,
+    TITLE_ROLE,
+    TwoLineDelegate,
+    make_heading,
+    themed_icon,
+)
 
-_STATUS_ICONS = {
-    models.STATUS_UPLOADED: ("dialog-ok-apply", QStyle.StandardPixmap.SP_DialogApplyButton),
-    models.STATUS_UPLOADING: ("view-refresh", QStyle.StandardPixmap.SP_BrowserReload),
-    models.STATUS_FAILED: ("dialog-error", QStyle.StandardPixmap.SP_MessageBoxCritical),
-    models.STATUS_CANCELED: ("dialog-warning", QStyle.StandardPixmap.SP_MessageBoxWarning),
+_STATUS_PILLS = {
+    models.STATUS_UPLOADED: ("✓ uploaded", "ok"),
+    models.STATUS_UPLOADING: ("↑ uploading", "busy"),
+    models.STATUS_FAILED: ("✕ failed", "err"),
+    models.STATUS_CANCELED: ("⏸ canceled", "warn"),
 }
 
 
 class HistoryPanel(QWidget):
+    new_upload_requested = Signal()
     entry_activated = Signal(object)  # HistoryEntry
     refresh_requested = Signal()
     remove_requested = Signal(object)  # HistoryEntry
@@ -40,12 +50,16 @@ class HistoryPanel(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
 
+        new_button = QPushButton(
+            themed_icon("list-add", QStyle.StandardPixmap.SP_FileDialogNewFolder), "New upload"
+        )
+        new_button.setMinimumHeight(34)
+        new_button.setToolTip("Start a new, empty upload (Ctrl+N)")
+        new_button.clicked.connect(self.new_upload_requested)
+        layout.addWidget(new_button)
+
         header = QHBoxLayout()
-        title = QLabel("History")
-        font = title.font()
-        font.setBold(True)
-        title.setFont(font)
-        header.addWidget(title)
+        header.addWidget(make_heading(QLabel("History")))
         header.addStretch(1)
         self._refresh = QToolButton()
         self._refresh.setIcon(themed_icon("view-refresh", QStyle.StandardPixmap.SP_BrowserReload))
@@ -58,6 +72,7 @@ class HistoryPanel(QWidget):
         self._search = QLineEdit()
         self._search.setPlaceholderText("Search uploads…")
         self._search.setClearButtonEnabled(True)
+        self._search.setMinimumHeight(30)
         self._search.textChanged.connect(self._apply_filter)
         layout.addWidget(self._search)
 
@@ -85,9 +100,9 @@ class HistoryPanel(QWidget):
             item.setText(entry.title)
             item.setData(TITLE_ROLE, entry.title)
             item.setData(DETAIL_ROLE, second)
-            icon_name, fallback = _STATUS_ICONS.get(entry.status, ("", None))
-            if icon_name:
-                item.setIcon(themed_icon(icon_name, fallback))
+            pill_text, status_key = _STATUS_PILLS.get(entry.status, ("", ""))
+            item.setData(PILL_TEXT_ROLE, pill_text)
+            item.setData(STATUS_KEY_ROLE, status_key)
             tooltip = (
                 f"{entry.title}\narchive.org/details/{entry.identifier}\nStatus: {entry.status}"
             )

@@ -19,6 +19,17 @@ because the web uploader is not very reliable, especially for large uploads.
 
 ## Installation
 
+### Debian / Ubuntu
+
+Download the `.deb` from the releases page and install it:
+
+```sh
+sudo apt install ./ia-gui_<version>_amd64.deb
+```
+
+The package bundles Python and Qt — no other dependencies needed. Releases
+are built automatically by CI whenever a `v*` tag is pushed.
+
 ### Arch Linux (recommended: real pacman package)
 
 ```sh

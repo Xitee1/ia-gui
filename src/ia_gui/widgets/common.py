@@ -24,6 +24,7 @@ TITLE_ROLE = Qt.ItemDataRole.UserRole + 101
 DETAIL_ROLE = Qt.ItemDataRole.UserRole + 102
 STATUS_KEY_ROLE = Qt.ItemDataRole.UserRole + 103  # "ok" | "err" | "warn" | "busy" | ""
 PILL_TEXT_ROLE = Qt.ItemDataRole.UserRole + 104
+DETAIL2_ROLE = Qt.ItemDataRole.UserRole + 105  # optional third row
 
 
 def themed_icon(name: str, fallback: QStyle.StandardPixmap | None = None) -> QIcon:
@@ -200,20 +201,26 @@ class TwoLineDelegate(QStyledItemDelegate):
         )
         painter.setFont(detail_font)
         painter.setPen(detail_color)
-        detail = index.data(DETAIL_ROLE) or ""
-        painter.drawText(
-            QRect(
-                rect.x(), rect.y() + title_fm.height() + self._GAP,
-                rect.width(), detail_fm.height(),
-            ),
-            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-            detail_fm.elidedText(detail, Qt.TextElideMode.ElideMiddle, rect.width()),
-        )
+        y = rect.y() + title_fm.height() + self._GAP
+        detail_lines = [index.data(DETAIL_ROLE) or ""]
+        detail2 = index.data(DETAIL2_ROLE)
+        if detail2:
+            detail_lines.append(detail2)
+        for line in detail_lines:
+            painter.drawText(
+                QRect(rect.x(), y, rect.width(), detail_fm.height()),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                detail_fm.elidedText(line, Qt.TextElideMode.ElideMiddle, rect.width()),
+            )
+            y += detail_fm.height() + self._GAP
         painter.restore()
 
     def sizeHint(self, option, index) -> QSize:
         opt = QStyleOptionViewItem(option)
         self.initStyleOption(opt, index)
         fm = QFontMetrics(opt.font)
-        height = 2 * self._PAD_Y + fm.height() + self._GAP + round(fm.height() * 0.92) + 2
+        detail_height = round(fm.height() * 0.92)
+        height = 2 * self._PAD_Y + fm.height() + self._GAP + detail_height + 2
+        if index.data(DETAIL2_ROLE):
+            height += self._GAP + detail_height
         return QSize(180, height)

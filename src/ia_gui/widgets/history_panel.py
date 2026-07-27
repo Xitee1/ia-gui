@@ -22,6 +22,7 @@ from ia_gui import models
 from ia_gui.constants import human_size
 from ia_gui.models import HistoryEntry
 from ia_gui.widgets.common import (
+    DETAIL2_ROLE,
     DETAIL_ROLE,
     PILL_TEXT_ROLE,
     STATUS_KEY_ROLE,
@@ -96,10 +97,10 @@ class HistoryPanel(QWidget):
             item = QListWidgetItem()
             date = (entry.updated_at or "")[:10]
             size = human_size(entry.total_bytes) if entry.total_bytes else ""
-            second = " · ".join(p for p in (entry.identifier, date, size) if p)
             item.setText(entry.title)
             item.setData(TITLE_ROLE, entry.title)
-            item.setData(DETAIL_ROLE, second)
+            item.setData(DETAIL_ROLE, entry.identifier)
+            item.setData(DETAIL2_ROLE, " · ".join(p for p in (date, size) if p))
             pill_text, status_key = _STATUS_PILLS.get(entry.status, ("", ""))
             item.setData(PILL_TEXT_ROLE, pill_text)
             item.setData(STATUS_KEY_ROLE, status_key)

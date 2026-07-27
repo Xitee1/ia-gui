@@ -4,6 +4,8 @@ A native desktop uploader for the [Internet Archive](https://archive.org), built
 and the [internetarchive](https://archive.org/developers/internetarchive/) Python library —
 because the web uploader is not very reliable, especially for large uploads.
 
+<img width="3840" height="2085" alt="Screenshot_20260727_185607" src="https://github.com/user-attachments/assets/a7986584-cd00-4df5-a894-679ac1b50736" />
+
 ## Features
 
 - Three-pane layout: upload history, upload editor, and a library of templates and drafts

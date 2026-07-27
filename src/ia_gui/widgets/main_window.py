@@ -84,6 +84,7 @@ class MainWindow(QMainWindow):
         self.library.draft_load_requested.connect(self._apply_draft)
         self.library.draft_delete_requested.connect(self._delete_draft)
         self.library.draft_rename_requested.connect(self._rename_draft)
+        self.editor.files.open_requested.connect(self._open_upload_file)
         self.editor.upload_clicked.connect(self._start_upload)
         self.editor.cancel_clicked.connect(self._cancel_upload)
         self.editor.save_draft_clicked.connect(self._save_draft)
@@ -538,6 +539,23 @@ class MainWindow(QMainWindow):
         self.editor.set_template_selected(None)
         self._baseline = self._form_fingerprint()
         self._reload_library()
+
+    def _open_upload_file(self, f: UploadFile) -> None:
+        """Open a file from the tree: local ones with the default app,
+        remote ones on archive.org."""
+        if f.remote:
+            if self._viewing is not None:
+                QDesktopServices.openUrl(
+                    QUrl(
+                        f"https://archive.org/download/"
+                        f"{self._viewing.identifier}/{f.remote_name}"
+                    )
+                )
+            return
+        if f.exists:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(f.path))
+        else:
+            self.statusBar().showMessage(f"{f.remote_name}: file no longer exists on disk.", 6000)
 
     # ---------------- identifier check ----------------
 

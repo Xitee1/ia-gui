@@ -115,6 +115,7 @@ class UploadFile:
     remote_name: str
     size: int = 0
     remote: bool = False
+    mtime: float = 0.0  # only meaningful for remote files; local mtime is read live
 
     @classmethod
     def from_path(cls, path: str, remote_name: str | None = None) -> UploadFile:

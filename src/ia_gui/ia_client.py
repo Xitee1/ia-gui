@@ -79,7 +79,13 @@ def fetch_item_details(
         return None, []
     meta = ItemMetadata.from_ia_dict(dict(item.metadata))
     files = [
-        UploadFile(path="", remote_name=f["name"], size=int(f.get("size") or 0), remote=True)
+        UploadFile(
+            path="",
+            remote_name=f["name"],
+            size=int(f.get("size") or 0),
+            remote=True,
+            mtime=float(f.get("mtime") or 0),
+        )
         for f in item.files
         if f.get("source") == "original" and "name" in f
     ]

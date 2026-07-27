@@ -10,8 +10,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from PySide6.QtCore import QFileInfo, Qt, Signal
-from PySide6.QtGui import QBrush, QIcon, QPainter, QPalette
+from PySide6.QtCore import QDateTime, QFileInfo, QLocale, Qt, Signal
+from PySide6.QtGui import QBrush, QGuiApplication, QIcon, QPainter, QPalette
 from PySide6.QtWidgets import (
     QFileDialog,
     QFileIconProvider,
@@ -34,6 +34,7 @@ from ia_gui.models import UploadFile
 from ia_gui.widgets.common import make_secondary, themed_icon
 
 _INDEX_ROLE = Qt.ItemDataRole.UserRole + 1
+_DATE_ROLE = Qt.ItemDataRole.UserRole + 2
 
 _STATUS_ICONS = {
     workers.FILE_DONE: ("dialog-ok-apply", QStyle.StandardPixmap.SP_DialogApplyButton),
@@ -93,6 +94,7 @@ class FilesSection(QWidget):
     """The whole files block: folder tree, add buttons, total size."""
 
     files_changed = Signal()
+    open_requested = Signal(object)  # UploadFile
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -106,16 +108,17 @@ class FilesSection(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
 
         self._tree = _DropTree()
-        self._tree.setHeaderLabels(["Name", "Size", "", ""])
+        self._tree.setHeaderLabels(["Name", "Size", "Modified", ""])
         header = self._tree.header()
         header.setStretchLastSection(False)
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
         header.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
-        self._tree.setColumnWidth(2, 110)
+        self._tree.setColumnWidth(2, 150)
         self._tree.setColumnWidth(3, 34)
         self._tree.paths_dropped.connect(self.add_paths)
+        self._tree.itemActivated.connect(self._on_activated)
         layout.addWidget(self._tree, 1)
 
         buttons = QHBoxLayout()
@@ -201,7 +204,7 @@ class FilesSection(QWidget):
             self._tree.itemWidget(item, 2).setValue(1000)
         else:
             self._tree.removeItemWidget(item, 2)
-            item.setText(2, "")
+            item.setText(2, item.data(2, _DATE_ROLE) or "")
             icon_name, fallback = _STATUS_ICONS[status]
             item.setIcon(2, themed_icon(icon_name, fallback))
 
@@ -209,7 +212,7 @@ class FilesSection(QWidget):
         for item in self._items.values():
             self._tree.removeItemWidget(item, 2)
             item.setIcon(2, QIcon())
-            item.setText(2, "")
+            item.setText(2, item.data(2, _DATE_ROLE) or "")
             item.setToolTip(2, "")
 
     # ---------------- state ----------------
@@ -249,25 +252,34 @@ class FilesSection(QWidget):
             else:
                 parent.addChild(item)
 
-        def build(node: dict, parent: QTreeWidgetItem | None) -> tuple[int, bool, list[int]]:
+        def set_date(item: QTreeWidgetItem, timestamp: float) -> None:
+            text = self._date_text(timestamp)
+            item.setText(2, text)
+            item.setData(2, _DATE_ROLE, text)
+            item.setForeground(2, muted_brush)
+
+        def build(node: dict, parent: QTreeWidgetItem | None) -> tuple[int, bool, list[int], float]:
             total = 0
             has_remote = False
             indices: list[int] = []
+            newest = 0.0
             for name in sorted(node["dirs"], key=str.lower):
                 item = QTreeWidgetItem([name])
                 item.setIcon(0, folder_icon)
                 add_item(parent, item)
-                sub_total, sub_remote, sub_indices = build(node["dirs"][name], item)
+                sub_total, sub_remote, sub_indices, sub_newest = build(node["dirs"][name], item)
                 item.setText(1, human_size(sub_total))
                 item.setTextAlignment(
                     1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
                 )
                 item.setForeground(1, muted_brush)
+                set_date(item, sub_newest)
                 if sub_indices and not sub_remote:
                     self._add_remove_button(item, sub_indices, "Remove folder from upload")
                 total += sub_total
                 has_remote |= sub_remote
                 indices += sub_indices
+                newest = max(newest, sub_newest)
             for index, f, basename in sorted(node["files"], key=lambda t: t[2].lower()):
                 label = basename
                 if not f.remote and not f.exists:
@@ -275,10 +287,10 @@ class FilesSection(QWidget):
                 item = QTreeWidgetItem([label])
                 if f.remote:
                     item.setIcon(0, generic_icon)
-                    item.setToolTip(0, "Stored on archive.org — no local copy known.")
+                    item.setToolTip(0, "Stored on archive.org — click to open in the browser.")
                 elif f.exists:
                     item.setIcon(0, self._icons.icon(QFileInfo(f.path)))
-                    item.setToolTip(0, f.path)
+                    item.setToolTip(0, f"{f.path}\nClick to open.")
                 else:
                     item.setIcon(0, generic_icon)
                     item.setToolTip(0, f"{f.path}\n\nThis file no longer exists on disk.")
@@ -288,6 +300,8 @@ class FilesSection(QWidget):
                     1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
                 )
                 item.setForeground(1, muted_brush)
+                timestamp = self._mtime_of(f)
+                set_date(item, timestamp)
                 add_item(parent, item)
                 self._items[index] = item
                 if not f.remote:
@@ -295,7 +309,8 @@ class FilesSection(QWidget):
                 total += f.size
                 has_remote |= f.remote
                 indices.append(index)
-            return total, has_remote, indices
+                newest = max(newest, timestamp)
+            return total, has_remote, indices, newest
 
         build(root, None)
         self._tree.expandAll()
@@ -307,6 +322,34 @@ class FilesSection(QWidget):
             else ""
         )
         self.files_changed.emit()
+
+    @staticmethod
+    def _mtime_of(f: UploadFile) -> float:
+        if f.remote:
+            return f.mtime
+        try:
+            return Path(f.path).stat().st_mtime
+        except OSError:
+            return 0.0
+
+    @staticmethod
+    def _date_text(timestamp: float) -> str:
+        if not timestamp:
+            return ""
+        return QLocale().toString(
+            QDateTime.fromSecsSinceEpoch(int(timestamp)), QLocale.FormatType.ShortFormat
+        )
+
+    def _on_activated(self, item: QTreeWidgetItem, _column: int) -> None:
+        index = item.data(0, _INDEX_ROLE)
+        if index is None:
+            # Folder: on single-click-activation desktops (KDE default) toggle
+            # it ourselves; double-click desktops already toggle natively.
+            if QGuiApplication.styleHints().singleClickActivation():
+                item.setExpanded(not item.isExpanded())
+            return
+        if 0 <= index < len(self._files):
+            self.open_requested.emit(self._files[index])
 
     def _add_remove_button(self, item: QTreeWidgetItem, indices: list[int], tooltip: str) -> None:
         button = QToolButton()

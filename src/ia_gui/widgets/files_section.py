@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 
 from PySide6.QtCore import QDateTime, QFileInfo, QLocale, Qt, Signal
-from PySide6.QtGui import QBrush, QGuiApplication, QIcon, QPainter, QPalette
+from PySide6.QtGui import QBrush, QIcon, QPainter, QPalette
 from PySide6.QtWidgets import (
     QFileDialog,
     QFileIconProvider,
@@ -53,15 +53,27 @@ _STATUS_TEXT = {
 
 class _DropTree(QTreeWidget):
     paths_dropped = Signal(list)
+    open_key_pressed = Signal()
+    delete_key_pressed = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setAcceptDrops(True)
-        self.setSelectionMode(QTreeWidget.SelectionMode.NoSelection)
-        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setSelectionMode(QTreeWidget.SelectionMode.ExtendedSelection)
         self.setMinimumHeight(120)
         self.setAlternatingRowColors(True)
         self.setIndentation(16)
+        # Dolphin-like hover highlight
+        self.setMouseTracking(True)
+        self.viewport().setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+
+    def keyPressEvent(self, event) -> None:
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.open_key_pressed.emit()
+        elif event.key() == Qt.Key.Key_Delete:
+            self.delete_key_pressed.emit()
+        else:
+            super().keyPressEvent(event)
 
     def dragEnterEvent(self, event) -> None:
         if self.isEnabled() and event.mimeData().hasUrls():
@@ -118,7 +130,11 @@ class FilesSection(QWidget):
         self._tree.setColumnWidth(2, 150)
         self._tree.setColumnWidth(3, 34)
         self._tree.paths_dropped.connect(self.add_paths)
-        self._tree.itemActivated.connect(self._on_activated)
+        self._tree.itemDoubleClicked.connect(self._open_item)
+        self._tree.open_key_pressed.connect(
+            lambda: self._open_item(self._tree.currentItem(), 0)
+        )
+        self._tree.delete_key_pressed.connect(self._remove_selected)
         layout.addWidget(self._tree, 1)
 
         buttons = QHBoxLayout()
@@ -287,10 +303,10 @@ class FilesSection(QWidget):
                 item = QTreeWidgetItem([label])
                 if f.remote:
                     item.setIcon(0, generic_icon)
-                    item.setToolTip(0, "Stored on archive.org — click to open in the browser.")
+                    item.setToolTip(0, "Stored on archive.org — double-click to open in browser.")
                 elif f.exists:
                     item.setIcon(0, self._icons.icon(QFileInfo(f.path)))
-                    item.setToolTip(0, f"{f.path}\nClick to open.")
+                    item.setToolTip(0, f"{f.path}\nDouble-click to open.")
                 else:
                     item.setIcon(0, generic_icon)
                     item.setToolTip(0, f"{f.path}\n\nThis file no longer exists on disk.")
@@ -340,16 +356,32 @@ class FilesSection(QWidget):
             QDateTime.fromSecsSinceEpoch(int(timestamp)), QLocale.FormatType.ShortFormat
         )
 
-    def _on_activated(self, item: QTreeWidgetItem, _column: int) -> None:
+    def _open_item(self, item: QTreeWidgetItem | None, _column: int = 0) -> None:
+        if item is None:
+            return
         index = item.data(0, _INDEX_ROLE)
         if index is None:
-            # Folder: on single-click-activation desktops (KDE default) toggle
-            # it ourselves; double-click desktops already toggle natively.
-            if QGuiApplication.styleHints().singleClickActivation():
-                item.setExpanded(not item.isExpanded())
-            return
+            return  # folder: double-click toggles expansion natively
         if 0 <= index < len(self._files):
             self.open_requested.emit(self._files[index])
+
+    def _remove_selected(self) -> None:
+        """Delete key: remove all selected files (and folders' contents)."""
+        if self._locked:
+            return
+        indices: set[int] = set()
+
+        def collect(item: QTreeWidgetItem) -> None:
+            index = item.data(0, _INDEX_ROLE)
+            if index is not None:
+                indices.add(index)
+            for child_row in range(item.childCount()):
+                collect(item.child(child_row))
+
+        for item in self._tree.selectedItems():
+            collect(item)
+        if indices:
+            self._remove_indices(sorted(indices))
 
     def _add_remove_button(self, item: QTreeWidgetItem, indices: list[int], tooltip: str) -> None:
         button = QToolButton()

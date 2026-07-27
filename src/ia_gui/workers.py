@@ -105,7 +105,8 @@ class UploadWorker(QThread):
     RETRY_WAIT_SECONDS = 10
 
     status_message = Signal(str)
-    file_progress = Signal(int, int, int)  # row, bytes sent, bytes total
+    # byte counts are `object`: Qt's signal int is 32-bit and files exceed 2 GiB
+    file_progress = Signal(int, object, object)  # row, bytes sent, bytes total
     file_status = Signal(int, str, str)  # row, FILE_* constant, detail
     finished_ok = Signal()
     failed = Signal(str)

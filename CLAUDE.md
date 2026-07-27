@@ -52,6 +52,9 @@ Rules that exist because their violation shipped a bug:
 - **Descriptions are HTML on archive.org**: `textutil.html_to_text` at the display boundary
   (`EditorPanel.set_metadata`), `text_to_ia_html` at the upload boundary
   (`ItemMetadata.to_ia_dict`). Everything in between is plain text.
+- **Qt signal `int` is 32-bit**: byte counts cross 2 GiB, so they travel as `object` in signal
+  signatures (`UploadWorker.file_progress`) — with a plain `int` parameter PySide prints a bare
+  `OverflowError` per emit and silently drops the signal.
 
 Upload reliability (`UploadWorker`): one `item.upload_file()` per file so each gets progress,
 retries and status. Resume = compare local md5 against the item's existing files and skip matches

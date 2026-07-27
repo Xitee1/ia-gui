@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import contextlib
 import json
+import time
+from collections import deque
 from dataclasses import replace
 from pathlib import Path
 
@@ -57,6 +59,11 @@ class MainWindow(QMainWindow):
         self._upload_editor_live = False  # editor still shows the uploading rows
         self._snapshot_upload_live = False
         self._upload_draft_id: int | None = None
+        # upload speed: rolling window of (monotonic time, cumulative bytes)
+        self._speed_window: deque[tuple[float, int]] = deque()
+        self._speed_bytes = 0
+        self._speed_row_sent: dict[int, int] = {}
+        self._speed_label_updated = 0.0
         # Every running worker is kept here until its thread has finished;
         # dropping the last reference to a running QThread aborts the process.
         self._workers: set[QThread] = set()
@@ -82,6 +89,11 @@ class MainWindow(QMainWindow):
             button.setDefaultAction(action)
             button.setAutoRaise(True)
             self.statusBar().addWidget(button)
+        # permanent widgets survive statusBar().showMessage(); a widget in the
+        # temporary (left/center) area would be hidden by every status message
+        self._speed_label = make_secondary(QLabel())
+        self._speed_label.hide()
+        self.statusBar().addPermanentWidget(self._speed_label)
         self._account_label = make_secondary(QLabel())
         self.statusBar().addPermanentWidget(self._account_label)
 
@@ -776,6 +788,7 @@ class MainWindow(QMainWindow):
         self._upload_row_state = {}
         self._upload_editor_live = True
         self._upload_draft_id = self._current_draft.id if self._current_draft else None
+        self._reset_speed(uploading=True)
         self.editor.upload_bar.start(meta.title or meta.identifier)
 
         worker = UploadWorker(self._session, meta.identifier, meta.to_ia_dict(), files, parent=self)
@@ -806,9 +819,38 @@ class MainWindow(QMainWindow):
 
     def _on_upload_file_progress(self, row: int, sent: int, total: int) -> None:
         self._upload_sent[row] = sent
+        self._record_speed(row, sent)
         if self._upload_rows_visible():
             self.editor.files.set_file_progress(row, sent, total)
         self._update_upload_bar()
+
+    def _record_speed(self, row: int, sent: int) -> None:
+        """Rolling upload speed over the last ~10s, shown in the status bar.
+        Fed only by real progress deltas — md5-skipped files don't spike it,
+        and a retry's seek(0) resets the row baseline without counting."""
+        last = self._speed_row_sent.get(row, 0)
+        if sent > last:
+            self._speed_bytes += sent - last
+        self._speed_row_sent[row] = sent
+        now = time.monotonic()
+        self._speed_window.append((now, self._speed_bytes))
+        while self._speed_window and now - self._speed_window[0][0] > 10:
+            self._speed_window.popleft()
+        if now - self._speed_label_updated < 0.5:
+            return  # don't redraw the label on every MiB
+        oldest_time, oldest_bytes = self._speed_window[0]
+        if now - oldest_time >= 0.5:
+            self._speed_label_updated = now
+            speed = (self._speed_bytes - oldest_bytes) / (now - oldest_time)
+            self._speed_label.setText(f"↑ {human_size(round(speed))}/s")
+
+    def _reset_speed(self, uploading: bool) -> None:
+        self._speed_window.clear()
+        self._speed_bytes = 0
+        self._speed_row_sent = {}
+        self._speed_label_updated = 0.0
+        self._speed_label.setText("")
+        self._speed_label.setVisible(uploading)
 
     def _on_upload_file_status(self, row: int, status: str, detail: str) -> None:
         self._upload_row_state[row] = (status, detail)
@@ -868,6 +910,7 @@ class MainWindow(QMainWindow):
 
     def _upload_done_common(self) -> None:
         self.editor.upload_bar.hide()
+        self._reset_speed(uploading=False)
         if self._upload_editor_live:
             self.editor.set_uploading(False)
         self._upload_editor_live = False

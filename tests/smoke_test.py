@@ -316,6 +316,17 @@ assert pf.tell() == 0
 pf.close()
 print("PROGRESSFILE REGRESSION PASSED")
 
+# --- regression: progress signals must carry >2 GiB byte counts ---
+# Qt's signal int is 32-bit; with Signal(int, int, int) PySide prints bare
+# "OverflowError" for every emit beyond 2 GiB and drops the signal.
+received = []
+big_worker = mw.UploadWorker(None, "overflow-check", {}, [], parent=window)
+big_worker.file_progress.connect(lambda r, s, t: received.append((r, s, t)))
+big_worker.file_progress.emit(0, 5_000_000_000, 6_000_000_000)
+app.processEvents()
+assert received == [(0, 5_000_000_000, 6_000_000_000)], received
+print("BIG FILE SIGNAL PASSED")
+
 # --- date entered as year / month / day fields ---
 de = window.editor.date_edit
 for value, expected in [
@@ -352,12 +363,22 @@ window._upload_sent = {}
 window._upload_row_state = {}
 window._upload_editor_live = True
 window.editor.set_uploading(True)
+window._reset_speed(uploading=True)
 window.editor.upload_bar.start(meta.title)
 window._on_upload_file_status(0, workers.FILE_UPLOADING, "")
 window._on_upload_file_progress(0, 1_300_000_000, 2_600_000_000)
 app.processEvents()
 assert window.editor.upload_bar.isVisible()
 assert window.editor.upload_bar._bar.value() == 495, window.editor.upload_bar._bar.value()
+assert window._speed_label.isVisible()
+
+# upload speed in the status bar: pretend the first bytes arrived 2s ago
+window._speed_window.appendleft((time.monotonic() - 2.0, 0))
+window._speed_label_updated = 0.0
+window._on_upload_file_progress(0, 1_400_000_000, 2_600_000_000)
+speed_text = window._speed_label.text()
+assert speed_text.startswith("↑") and speed_text.endswith("/s"), speed_text
+app.processEvents()
 window.grab().save(str(SHOT_DIR / "shot_uploading.png"))
 
 # browsing history during the upload is allowed now; the uploading entry gets
@@ -401,6 +422,7 @@ app.processEvents()
 assert window._upload_worker is None
 assert not window.editor.upload_bar.isVisible()
 assert not window.editor.banner.isVisible()
+assert not window._speed_label.isVisible()
 assert "failed" in window.statusBar().currentMessage()
 print("UPLOAD DECOUPLING PASSED")
 

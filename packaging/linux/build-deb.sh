@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Assemble a Debian package around a PyInstaller one-dir bundle.
+# Build a .deb around a PyInstaller one-dir bundle.
 # Usage (from the repository root): build-deb.sh <version> [bundle-dir]
 # Env: DEB_MAINTAINER, DEB_HOMEPAGE override the defaults;
 #      DEB_TREE_ONLY=1 builds the package tree without calling dpkg-deb.
@@ -7,7 +7,6 @@ set -euo pipefail
 
 VERSION="${1:?usage: build-deb.sh <version> [bundle-dir]}"
 BUNDLE="${2:-dist/ia-gui}"
-[[ -d "$BUNDLE" ]] || { echo "bundle not found: $BUNDLE (run PyInstaller first)" >&2; exit 1; }
 
 MAINTAINER="${DEB_MAINTAINER:-$(git log -1 --format='%an <%ae>' 2>/dev/null \
   || echo 'unknown <unknown@invalid>')}"
@@ -17,16 +16,8 @@ STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 PKG="$STAGE/ia-gui_${VERSION}_amd64"
 
-mkdir -p "$PKG/DEBIAN" "$PKG/opt" "$PKG/usr/bin" \
-  "$PKG/usr/share/applications" "$PKG/usr/share/icons/hicolor/scalable/apps" \
-  "$PKG/usr/share/doc/ia-gui"
-
-cp -a "$BUNDLE" "$PKG/opt/ia-gui"
-ln -s /opt/ia-gui/ia-gui "$PKG/usr/bin/ia-gui"
-sed 's|{exec_path}|/usr/bin/ia-gui|' src/ia_gui/data/ia-gui.desktop \
-  > "$PKG/usr/share/applications/ia-gui.desktop"
-cp src/ia_gui/data/ia-gui.svg "$PKG/usr/share/icons/hicolor/scalable/apps/ia-gui.svg"
-cp LICENSE "$PKG/usr/share/doc/ia-gui/copyright"
+bash packaging/linux/stage.sh "$PKG" "$BUNDLE"
+mkdir -p "$PKG/DEBIAN"
 
 cat > "$PKG/DEBIAN/control" <<EOF
 Package: ia-gui

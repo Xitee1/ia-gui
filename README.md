@@ -19,39 +19,22 @@ because the web uploader is not very reliable, especially for large uploads.
 
 ## Installation
 
-### Debian / Ubuntu
+Prebuilt packages for every release are on the
+[releases page](https://github.com/Xitee1/ia-gui/releases). All of them bundle
+Python and Qt, so nothing else is required:
 
-Download the `.deb` from the releases page and install it:
+| Package | For | Install |
+|---|---|---|
+| `ia-gui_<version>_amd64.deb` | Debian, Ubuntu, Mint, … | `sudo apt install ./ia-gui_<version>_amd64.deb` |
+| `ia-gui-<version>-1.x86_64.rpm` | Fedora, openSUSE, … | `sudo dnf install ./ia-gui-<version>-1.x86_64.rpm` |
+| `ia-gui-<version>-x86_64.AppImage` | any distribution | `chmod +x` and run — no installation |
 
-```sh
-sudo apt install ./ia-gui_<version>_amd64.deb
-```
+### Building from source
 
-The package bundles Python and Qt — no other dependencies needed. Releases
-are built automatically by CI whenever a `v*` tag is pushed.
-
-### Arch Linux (recommended: real pacman package)
-
-```sh
-cd packaging/arch
-makepkg -si
-```
-
-This builds and installs `ia-gui` as a regular pacman package, including the
-launcher entry and icon, using the system Qt (best KDE integration).
-Update: pull changes, bump `pkgver`/`pkgrel` if needed, run `makepkg -si` again.
-Uninstall: `sudo pacman -R ia-gui`.
-
-### Any distro (uv / pipx)
-
-```sh
-uv tool install .            # installs the ia-gui command (isolated, on your PATH)
-ia-gui --install-desktop-entry   # adds it to your application launcher
-```
-
-Then start it from your app launcher ("IA Uploader") or by running `ia-gui`.
-To update after pulling changes: `uv tool install --reinstall .`
-(`pipx install .` works the same way if you prefer pipx.)
+- **Arch Linux** (pacman package on the system Qt): `cd packaging/arch && makepkg -si`
+- **Any distribution** (needs [uv](https://docs.astral.sh/uv/) or pipx):
+  `uv tool install .` and then `ia-gui --install-desktop-entry` for the
+  launcher entry. Update with `uv tool install --reinstall .`
 
 Sign in once via *File → Account…* (credentials are handled by the `internetarchive`
 library and stored in its own `ia.ini`; the app never stores your password).

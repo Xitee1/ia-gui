@@ -21,9 +21,11 @@ config lives in ~/.config/ia-gui/. If the machine has a real ia.ini, the test pe
 archive.org searches; that is expected.
 
 Packaging: `packaging/arch/PKGBUILD` (build from checkout: `cd packaging/arch && makepkg -si`);
-`packaging/debian/build-deb.sh <version>` wraps a PyInstaller one-dir bundle into a .deb
-(`DEB_TREE_ONLY=1` to inspect without dpkg-deb). Release workflow runs on `v*` tags — workflows
-must exist in the tagged commit. Version lives in both `pyproject.toml` and `src/ia_gui/__init__.py`.
+`packaging/linux/` stages one FHS tree from a PyInstaller bundle and wraps it as .deb, .rpm (fpm)
+and AppImage (`DEB_TREE_ONLY=1` inspects the deb tree without dpkg-deb). The release workflow runs
+on `v*` tags — workflows must exist in the tagged commit — and supports `workflow_dispatch` as a
+dry run that uploads the packages as workflow artifacts instead of a release. Version lives in
+both `pyproject.toml` and `src/ia_gui/__init__.py`.
 
 ## Architecture
 

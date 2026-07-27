@@ -1,0 +1,17 @@
+pkgbase = ia-gui
+	pkgdesc = Native desktop uploader for the Internet Archive
+	pkgver = 0.1.1
+	pkgrel = 1
+	url = https://github.com/Xitee1/ia-gui
+	arch = any
+	license = MIT
+	makedepends = python-build
+	makedepends = python-installer
+	makedepends = python-hatchling
+	depends = pyside6
+	depends = python-internetarchive
+	options = !debug
+	source = ia-gui-0.1.1.tar.gz::https://github.com/Xitee1/ia-gui/archive/refs/tags/v0.1.1.tar.gz
+	sha256sums = e0eca9e5fcbec412890bf65a83350c4afdffb31e40b508fcfc8d27cd3a92013b
+
+pkgname = ia-gui

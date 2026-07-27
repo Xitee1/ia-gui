@@ -1,34 +1,34 @@
 # Maintainer: Xitee
 #
-# Local development PKGBUILD — builds a proper pacman package straight from
-# this checkout (hence the $startdir/../.. references):
-#
-#   cd packaging/arch && makepkg -si
-#
-# Using the system pyside6 means the app runs on the system Qt with full
-# plasma-integration. Uninstall with: sudo pacman -R ia-gui
+# AUR-style PKGBUILD building from the release tarball. Also works straight
+# from a checkout: cd packaging/arch && makepkg -si
+# After a release: bump pkgver, update sha256sums (updpkgsums), then
+# regenerate .SRCINFO with: makepkg --printsrcinfo > .SRCINFO
 
 pkgname=ia-gui
 pkgver=0.1.1
 pkgrel=1
 pkgdesc="Native desktop uploader for the Internet Archive"
 arch=('any')
+url="https://github.com/Xitee1/ia-gui"
 license=('MIT')
 depends=('pyside6' 'python-internetarchive')
 makedepends=('python-build' 'python-installer' 'python-hatchling')
 options=('!debug')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('e0eca9e5fcbec412890bf65a83350c4afdffb31e40b508fcfc8d27cd3a92013b')
 
 build() {
-  cd "$startdir/../.."
-  python -m build --wheel --no-isolation --outdir "$srcdir/dist"
+  cd "$pkgname-$pkgver"
+  python -m build --wheel --no-isolation
 }
 
 package() {
-  python -m installer --destdir="$pkgdir" "$srcdir"/dist/*.whl
+  cd "$pkgname-$pkgver"
+  python -m installer --destdir="$pkgdir" dist/*.whl
 
-  cd "$startdir/../.."
-  sed 's|{exec_path}|ia-gui|' src/ia_gui/data/ia-gui.desktop > "$srcdir/ia-gui.desktop"
-  install -Dm644 "$srcdir/ia-gui.desktop" "$pkgdir/usr/share/applications/ia-gui.desktop"
+  sed 's|{exec_path}|ia-gui|' src/ia_gui/data/ia-gui.desktop > ia-gui.desktop
+  install -Dm644 ia-gui.desktop "$pkgdir/usr/share/applications/ia-gui.desktop"
   install -Dm644 src/ia_gui/data/ia-gui.svg \
     "$pkgdir/usr/share/icons/hicolor/scalable/apps/ia-gui.svg"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"

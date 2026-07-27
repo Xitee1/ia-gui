@@ -1,0 +1,211 @@
+"""Background workers. All network work happens off the GUI thread."""
+
+from __future__ import annotations
+
+import os
+import time
+from collections.abc import Callable
+
+from PySide6.QtCore import QThread, Signal
+
+from ia_gui import ia_client
+from ia_gui.models import UploadFile
+
+
+class FnWorker(QThread):
+    """Run a callable in a thread and emit its result or the error message."""
+
+    result = Signal(object)
+    error = Signal(str)
+
+    def __init__(self, fn: Callable, parent=None):
+        super().__init__(parent)
+        self._fn = fn
+
+    def run(self) -> None:
+        try:
+            self.result.emit(self._fn())
+        except Exception as exc:  # noqa: BLE001 - surfaced to the UI
+            self.error.emit(str(exc))
+
+
+class UploadCanceled(Exception):
+    pass
+
+
+class _ProgressFile:
+    """File wrapper that reports read progress while requests streams it."""
+
+    _EMIT_EVERY = 1024 * 1024  # bytes between progress callbacks
+
+    def __init__(
+        self, path: str, callback: Callable[[int], None], cancel_check: Callable[[], bool]
+    ):
+        self._fh = open(path, "rb")  # noqa: SIM115 - lifetime managed by close()
+        self._callback = callback
+        self._cancel_check = cancel_check
+        self._sent = 0
+        self._last_emitted = 0
+
+    def read(self, size: int = -1) -> bytes:
+        if self._cancel_check():
+            raise UploadCanceled
+        chunk = self._fh.read(size)
+        self._sent += len(chunk)
+        if not chunk or self._sent - self._last_emitted >= self._EMIT_EVERY:
+            self._last_emitted = self._sent
+            self._callback(self._sent)
+        return chunk
+
+    def seek(self, offset: int, whence: int = os.SEEK_SET):
+        if offset == 0 and whence == os.SEEK_SET:
+            self._sent = 0
+            self._last_emitted = 0
+        return self._fh.seek(offset, whence)
+
+    def tell(self) -> int:
+        return self._fh.tell()
+
+    def fileno(self) -> int:
+        return self._fh.fileno()
+
+    def close(self) -> None:
+        self._fh.close()
+
+    @property
+    def closed(self) -> bool:
+        return self._fh.closed
+
+    @property
+    def name(self) -> str:
+        return self._fh.name
+
+
+FILE_HASHING = "hashing"
+FILE_UPLOADING = "uploading"
+FILE_DONE = "done"
+FILE_SKIPPED = "skipped"
+FILE_FAILED = "failed"
+
+
+class UploadWorker(QThread):
+    """Upload files to one item, with per-file progress, retries and resume.
+
+    Resume works by comparing local md5 checksums with files already on the
+    item: matching files are skipped, so re-running a failed upload continues
+    where it stopped.
+    """
+
+    ATTEMPTS_PER_FILE = 3
+    RETRY_WAIT_SECONDS = 10
+
+    status_message = Signal(str)
+    file_progress = Signal(int, int, int)  # row, bytes sent, bytes total
+    file_status = Signal(int, str, str)  # row, FILE_* constant, detail
+    finished_ok = Signal()
+    failed = Signal(str)
+    canceled = Signal()
+
+    def __init__(
+        self, session, identifier: str, metadata: dict, files: list[UploadFile], parent=None
+    ):
+        super().__init__(parent)
+        self._session = session
+        self._identifier = identifier
+        self._metadata = metadata
+        self._files = files
+        self._cancel = False
+
+    def cancel(self) -> None:
+        self._cancel = True
+
+    # run() executes in the worker thread; only signals cross back to the GUI.
+    def run(self) -> None:
+        try:
+            self._run()
+        except UploadCanceled:
+            self.canceled.emit()
+        except Exception as exc:  # noqa: BLE001 - surfaced to the UI
+            self.failed.emit(str(exc))
+
+    def _run(self) -> None:
+        item = self._session.get_item(self._identifier)
+
+        remote_md5s: dict[str, str] = {}
+        if item.exists:
+            self.status_message.emit("Item exists — checking which files are already uploaded…")
+            remote_md5s = ia_client.remote_file_md5s(self._session, self._identifier)
+
+        needs_upload: list[bool] = []
+        for row, f in enumerate(self._files):
+            if self._cancel:
+                raise UploadCanceled
+            remote = remote_md5s.get(f.remote_name)
+            if remote:
+                self.file_status.emit(row, FILE_HASHING, "comparing checksums")
+                if ia_client.file_md5(f.path) == remote:
+                    needs_upload.append(False)
+                    self.file_status.emit(row, FILE_SKIPPED, "already on archive.org")
+                    continue
+            needs_upload.append(True)
+
+        upload_rows = [row for row, needed in enumerate(needs_upload) if needed]
+        if not upload_rows:
+            self.status_message.emit("All files were already uploaded.")
+            self.finished_ok.emit()
+            return
+        last_row = upload_rows[-1]
+
+        for row in upload_rows:
+            f = self._files[row]
+            self._upload_one(item, row, f, queue_derive=(row == last_row))
+
+        self.finished_ok.emit()
+
+    def _upload_one(self, item, row: int, f: UploadFile, queue_derive: bool) -> None:
+        total = os.path.getsize(f.path)
+        last_error = ""
+        for attempt in range(1, self.ATTEMPTS_PER_FILE + 1):
+            if self._cancel:
+                raise UploadCanceled
+            self.file_status.emit(
+                row,
+                FILE_UPLOADING,
+                f"attempt {attempt}/{self.ATTEMPTS_PER_FILE}" if attempt > 1 else "",
+            )
+            body = _ProgressFile(
+                f.path,
+                callback=lambda sent, row=row, tot=total: self.file_progress.emit(row, sent, tot),
+                cancel_check=lambda: self._cancel,
+            )
+            try:
+                item.upload_file(
+                    body,
+                    key=f.remote_name,
+                    metadata=self._metadata,
+                    queue_derive=queue_derive,
+                    verbose=False,
+                    checksum=False,
+                    retries=2,
+                    retries_sleep=30,
+                )
+                self.file_progress.emit(row, total, total)
+                self.file_status.emit(row, FILE_DONE, "")
+                return
+            except UploadCanceled:
+                raise
+            except Exception as exc:  # noqa: BLE001 - retried, then surfaced
+                last_error = str(exc)
+                if attempt < self.ATTEMPTS_PER_FILE:
+                    self.status_message.emit(
+                        f"{f.remote_name}: {last_error} — retrying in {self.RETRY_WAIT_SECONDS}s"
+                    )
+                    for _ in range(self.RETRY_WAIT_SECONDS):
+                        if self._cancel:
+                            raise UploadCanceled from exc
+                        time.sleep(1)
+            finally:
+                body.close()
+
+        self.file_status.emit(row, FILE_FAILED, last_error)
+        raise RuntimeError(f"{f.remote_name}: {last_error}")

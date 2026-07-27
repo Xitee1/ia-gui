@@ -438,7 +438,15 @@ assert "already running" in window.statusBar().currentMessage()
 window.editor.upload_bar._cancel.click()
 assert fake_worker.canceled
 
-# failure while the editor shows something else: status message, no banner
+# failure while the editor shows something else: status message, no banner —
+# and every upload end path must drop the sleep inhibitor
+class _FakeInhibitor:
+    released = False
+    def release(self):
+        self.released = True
+
+fake_inhibitor = _FakeInhibitor()
+window._sleep_inhibitor = fake_inhibitor
 window._upload_failed("Connection reset by peer")
 app.processEvents()
 assert window._upload_worker is None
@@ -446,7 +454,36 @@ assert not window.editor.upload_bar.isVisible()
 assert not window.editor.banner.isVisible()
 assert not window._speed_label.isVisible()
 assert "failed" in window.statusBar().currentMessage()
+assert fake_inhibitor.released
 print("UPLOAD DECOUPLING PASSED")
+
+# --- sleep inhibitor: acquire once, release closes the logind fd ---
+from ia_gui.power import SleepInhibitor  # noqa: E402
+
+inhibitor = SleepInhibitor()
+lock_fd, other_end = os.pipe()  # stands in for the fd logind hands out
+os.close(other_end)
+inhibitor._logind_inhibit = lambda reason: lock_fd
+inhibitor.acquire("test")
+assert inhibitor.active
+inhibitor._logind_inhibit = lambda reason: (_ for _ in ()).throw(AssertionError("re-acquired"))
+inhibitor.acquire("test")  # already held: must not ask D-Bus again
+inhibitor.release()
+assert not inhibitor.active
+try:
+    os.fstat(lock_fd)
+    raise AssertionError("release() left the inhibitor fd open")
+except OSError:
+    pass
+inhibitor.release()  # double release is harmless
+
+no_dbus = SleepInhibitor()
+no_dbus._logind_inhibit = lambda reason: None
+no_dbus._pm_inhibit = lambda reason: None
+no_dbus.acquire("test")
+assert not no_dbus.active  # no D-Bus anywhere: silent no-op
+no_dbus.release()
+print("SLEEP INHIBITOR PASSED")
 
 print("ALL SMOKE TESTS PASSED")
 

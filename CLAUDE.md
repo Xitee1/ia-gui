@@ -62,7 +62,9 @@ retries and status. Resume = compare local md5 against the item's existing files
 `_ProgressFile`, a file wrapper whose `read()` reports bytes and raises `UploadCanceled` when the
 flag is set. `_ProgressFile` must keep exposing `mode`, `name` and `fileno` — requests introspects
 the body (`super_len` reads `.mode`); a missing attribute fails every upload. `queue_derive` only
-on the last uploaded file.
+on the last uploaded file. A running upload holds a sleep inhibitor (`power.py`: logind
+block:sleep fd, PowerManagement fallback; best-effort no-op without D-Bus) — acquired in
+`_launch_upload`, released in `_upload_done_common`, and by process exit if the app dies.
 
 The upload is decoupled from the editor: worker signals land in `MainWindow._on_upload_file_*`,
 which feed the always-visible overall bar (`editor.upload_bar`) and the history card

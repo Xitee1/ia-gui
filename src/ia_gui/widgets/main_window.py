@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 from ia_gui import __version__, ia_client, models, workers
 from ia_gui.constants import IDENTIFIER_RE, human_size
 from ia_gui.models import Draft, HistoryEntry, ItemMetadata, Template, UploadFile
+from ia_gui.power import SleepInhibitor
 from ia_gui.storage import Storage
 from ia_gui.widgets.account_dialog import AccountDialog
 from ia_gui.widgets.common import make_secondary, themed_icon
@@ -50,6 +51,7 @@ class MainWindow(QMainWindow):
         self._viewing: HistoryEntry | None = None
         self._upload_worker: UploadWorker | None = None
         self._uploading_identifier: str | None = None
+        self._sleep_inhibitor = SleepInhibitor()
         # The upload is decoupled from the editor: these track its progress so
         # the user can keep working (browse history, edit drafts) meanwhile.
         self._upload_files: list[UploadFile] = []
@@ -800,6 +802,7 @@ class MainWindow(QMainWindow):
         worker.failed.connect(self._upload_failed)
         worker.canceled.connect(self._upload_canceled)
         self._upload_worker = worker
+        self._sleep_inhibitor.acquire(f"Uploading “{meta.identifier}” to archive.org")
         worker.start()
         self.statusBar().showMessage(f"Uploading to archive.org/details/{meta.identifier}…")
 
@@ -905,6 +908,7 @@ class MainWindow(QMainWindow):
             self._view_history_entry(fresh)
 
     def _upload_done_common(self) -> None:
+        self._sleep_inhibitor.release()
         self.editor.upload_bar.hide()
         self._reset_speed(uploading=False)
         if self._upload_editor_live:

@@ -80,6 +80,11 @@ class _ProgressFile:
     def name(self) -> str:
         return self._fh.name
 
+    @property
+    def mode(self) -> str:
+        # requests' super_len() reads body.mode; without it every upload fails.
+        return self._fh.mode
+
 
 FILE_HASHING = "hashing"
 FILE_UPLOADING = "uploading"

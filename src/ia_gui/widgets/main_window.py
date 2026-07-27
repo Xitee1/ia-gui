@@ -63,7 +63,6 @@ class MainWindow(QMainWindow):
         self._speed_window: deque[tuple[float, int]] = deque()
         self._speed_bytes = 0
         self._speed_row_sent: dict[int, int] = {}
-        self._speed_label_updated = 0.0
         # Every running worker is kept here until its thread has finished;
         # dropping the last reference to a running QThread aborts the process.
         self._workers: set[QThread] = set()
@@ -836,11 +835,8 @@ class MainWindow(QMainWindow):
         self._speed_window.append((now, self._speed_bytes))
         while self._speed_window and now - self._speed_window[0][0] > 10:
             self._speed_window.popleft()
-        if now - self._speed_label_updated < 0.5:
-            return  # don't redraw the label on every MiB
         oldest_time, oldest_bytes = self._speed_window[0]
-        if now - oldest_time >= 0.5:
-            self._speed_label_updated = now
+        if now - oldest_time >= 0.5:  # need a bit of data before showing a rate
             speed = (self._speed_bytes - oldest_bytes) / (now - oldest_time)
             self._speed_label.setText(f"↑ {human_size(round(speed))}/s")
 
@@ -848,7 +844,6 @@ class MainWindow(QMainWindow):
         self._speed_window.clear()
         self._speed_bytes = 0
         self._speed_row_sent = {}
-        self._speed_label_updated = 0.0
         self._speed_label.setText("")
         self._speed_label.setVisible(uploading)
 
@@ -870,7 +865,8 @@ class MainWindow(QMainWindow):
             if status in (workers.FILE_DONE, workers.FILE_SKIPPED)
         )
         detail = (
-            f"{human_size(done)} of {human_size(total)} · file {min(finished + 1, count)}/{count}"
+            f"{human_size(done, 2)} of {human_size(total)}"
+            f" · file {min(finished + 1, count)}/{count}"
         )
         self.editor.upload_bar.set_progress(done, total, detail)
         if self._uploading_identifier:

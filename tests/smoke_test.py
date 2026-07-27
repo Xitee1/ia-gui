@@ -314,6 +314,27 @@ pf.read(1024)
 pf.seek(0)
 assert pf.tell() == 0
 pf.close()
+
+# time-based progress emission: first read reports immediately, then ~2-3/s
+calls = []
+pf = _ProgressFile(str(body_file), callback=calls.append, cancel_check=lambda: False)
+pf.read(1024)
+assert calls == [1024], calls
+pf._last_emit = time.monotonic() + 999  # still inside the interval: throttled
+pf.read(1024)
+assert calls == [1024], calls
+pf._last_emit = time.monotonic() - 1.0  # interval elapsed: reports again
+pf.read(1024)
+assert calls == [1024, 3072], calls
+pf.read()  # rest of the file (may be throttled)
+pf.read()  # EOF always reports the final total
+assert calls[-1] == 4096, calls
+pf.close()
+
+from ia_gui.constants import human_size  # noqa: E402
+
+assert human_size(1_150_000_000, 2) == "1.07 GiB", human_size(1_150_000_000, 2)
+assert human_size(2_628_000_000) == "2.4 GiB"
 print("PROGRESSFILE REGRESSION PASSED")
 
 # --- regression: progress signals must carry >2 GiB byte counts ---
@@ -374,10 +395,11 @@ assert window._speed_label.isVisible()
 
 # upload speed in the status bar: pretend the first bytes arrived 2s ago
 window._speed_window.appendleft((time.monotonic() - 2.0, 0))
-window._speed_label_updated = 0.0
 window._on_upload_file_progress(0, 1_400_000_000, 2_600_000_000)
 speed_text = window._speed_label.text()
 assert speed_text.startswith("↑") and speed_text.endswith("/s"), speed_text
+detail_text = window.editor.upload_bar._detail.text()
+assert detail_text.startswith("1.30 GiB of 2.4 GiB"), detail_text
 app.processEvents()
 window.grab().save(str(SHOT_DIR / "shot_uploading.png"))
 

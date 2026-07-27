@@ -60,7 +60,7 @@ def slugify_identifier(title: str) -> str:
     return slug[:100]
 
 
-def human_size(num_bytes: int | float | None) -> str:
+def human_size(num_bytes: int | float | None, decimals: int = 1) -> str:
     """Format a byte count for display."""
     if num_bytes is None:
         return ""
@@ -69,6 +69,6 @@ def human_size(num_bytes: int | float | None) -> str:
         if size < 1024 or unit == "TiB":
             if unit == "B":
                 return f"{int(size)} {unit}"
-            return f"{size:.1f} {unit}"
+            return f"{size:.{decimals}f} {unit}"
         size /= 1024
     return ""

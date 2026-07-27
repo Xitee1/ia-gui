@@ -36,7 +36,9 @@ class UploadCanceled(Exception):
 class _ProgressFile:
     """File wrapper that reports read progress while requests streams it."""
 
-    _EMIT_EVERY = 1024 * 1024  # bytes between progress callbacks
+    # time-based, not byte-based: progress moves 2-3 times per second at any
+    # upload speed instead of once per fixed byte step
+    _EMIT_INTERVAL = 0.4  # seconds between progress callbacks
 
     def __init__(
         self, path: str, callback: Callable[[int], None], cancel_check: Callable[[], bool]
@@ -45,22 +47,23 @@ class _ProgressFile:
         self._callback = callback
         self._cancel_check = cancel_check
         self._sent = 0
-        self._last_emitted = 0
+        self._last_emit = 0.0  # monotonic; 0 = report on the first read
 
     def read(self, size: int = -1) -> bytes:
         if self._cancel_check():
             raise UploadCanceled
         chunk = self._fh.read(size)
         self._sent += len(chunk)
-        if not chunk or self._sent - self._last_emitted >= self._EMIT_EVERY:
-            self._last_emitted = self._sent
+        now = time.monotonic()
+        if not chunk or now - self._last_emit >= self._EMIT_INTERVAL:
+            self._last_emit = now
             self._callback(self._sent)
         return chunk
 
     def seek(self, offset: int, whence: int = os.SEEK_SET):
         if offset == 0 and whence == os.SEEK_SET:
             self._sent = 0
-            self._last_emitted = 0
+            self._last_emit = 0.0
         return self._fh.seek(offset, whence)
 
     def tell(self) -> int:

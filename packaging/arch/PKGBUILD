@@ -1,0 +1,35 @@
+# Maintainer: Xitee
+#
+# Local development PKGBUILD — builds a proper pacman package straight from
+# this checkout (hence the $startdir/../.. references):
+#
+#   cd packaging/arch && makepkg -si
+#
+# Using the system pyside6 means the app runs on the system Qt with full
+# plasma-integration. Uninstall with: sudo pacman -R ia-gui
+
+pkgname=ia-gui
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Native desktop uploader for the Internet Archive"
+arch=('any')
+license=('MIT')
+depends=('pyside6' 'python-internetarchive')
+makedepends=('python-build' 'python-installer' 'python-hatchling')
+options=('!debug')
+
+build() {
+  cd "$startdir/../.."
+  python -m build --wheel --no-isolation --outdir "$srcdir/dist"
+}
+
+package() {
+  python -m installer --destdir="$pkgdir" "$srcdir"/dist/*.whl
+
+  cd "$startdir/../.."
+  sed 's|{exec_path}|ia-gui|' src/ia_gui/data/ia-gui.desktop > "$srcdir/ia-gui.desktop"
+  install -Dm644 "$srcdir/ia-gui.desktop" "$pkgdir/usr/share/applications/ia-gui.desktop"
+  install -Dm644 src/ia_gui/data/ia-gui.svg \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/ia-gui.svg"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

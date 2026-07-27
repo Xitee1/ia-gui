@@ -17,13 +17,30 @@ because the web uploader is not very reliable, especially for large uploads.
 - Identifier availability check and auto-suggestion from the title
 - Custom metadata key/value pairs, same as the web uploader's "additional metadata"
 
-## Running
+## Installation
+
+### Arch Linux (recommended: real pacman package)
 
 ```sh
-uv venv
-uv pip install -e .
-.venv/bin/ia-gui
+cd packaging/arch
+makepkg -si
 ```
+
+This builds and installs `ia-gui` as a regular pacman package, including the
+launcher entry and icon, using the system Qt (best KDE integration).
+Update: pull changes, bump `pkgver`/`pkgrel` if needed, run `makepkg -si` again.
+Uninstall: `sudo pacman -R ia-gui`.
+
+### Any distro (uv / pipx)
+
+```sh
+uv tool install .            # installs the ia-gui command (isolated, on your PATH)
+ia-gui --install-desktop-entry   # adds it to your application launcher
+```
+
+Then start it from your app launcher ("IA Uploader") or by running `ia-gui`.
+To update after pulling changes: `uv tool install --reinstall .`
+(`pipx install .` works the same way if you prefer pipx.)
 
 Sign in once via *File → Account…* (credentials are handled by the `internetarchive`
 library and stored in its own `ia.ini`; the app never stores your password).

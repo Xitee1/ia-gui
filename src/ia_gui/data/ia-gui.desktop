@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=IA Uploader
+GenericName=Internet Archive Uploader
+Comment=Upload items to the Internet Archive
+Comment[de]=Items zum Internet Archive hochladen
+Exec={exec_path}
+Icon=ia-gui
+Terminal=false
+Categories=Network;FileTransfer;Archiving;Qt;
+Keywords=archive.org;upload;internet archive;
+StartupWMClass=ia-gui

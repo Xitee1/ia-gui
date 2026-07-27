@@ -63,9 +63,15 @@ class _DropTree(QTreeWidget):
         self.setMinimumHeight(120)
         self.setAlternatingRowColors(True)
         self.setIndentation(16)
-        # Dolphin-like hover highlight
+        # Dolphin-like hover highlight. Breeze's own item hover is invisible,
+        # so paint it explicitly — color derived from the theme's highlight.
         self.setMouseTracking(True)
         self.viewport().setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+        highlight = self.palette().color(QPalette.ColorRole.Highlight)
+        self.setStyleSheet(
+            "QTreeView::item:hover:!selected { background-color:"
+            f" rgba({highlight.red()}, {highlight.green()}, {highlight.blue()}, 0.16); }}"
+        )
 
     def keyPressEvent(self, event) -> None:
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):

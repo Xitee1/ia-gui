@@ -150,7 +150,15 @@ assert window.editor.metadata().title == ""
 assert window.editor.files.files() == []
 assert not window.editor.save_template_button.isEnabled()
 
-# validation blocks empty upload
+# validation blocks empty upload. On CI there is no ia.ini, and an
+# unconfigured session would open the modal account dialog — fake a
+# configured session and neuter the dialog so the test never blocks.
+class _FakeSession:
+    access_key = "x"
+    secret_key = "y"
+
+window._session = _FakeSession()
+window._open_account_dialog = lambda: None
 window._start_upload()
 assert "Add at least one file." in captured.get("text", ""), captured
 

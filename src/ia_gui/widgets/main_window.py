@@ -152,14 +152,18 @@ class MainWindow(QMainWindow):
     def _confirm_replace(self, what: str) -> bool:
         if not self._form_dirty():
             return True
+        if self._viewing is not None and self._snapshot is not None:
+            meta, files = self._snapshot
+        else:
+            meta, files = self.editor.metadata(), self.editor.files.files()
         choice = self._ask_unsaved_choice(what)
         if choice == "save":
-            if self._viewing is not None and self._snapshot is not None:
-                meta, files = self._snapshot
-            else:
-                meta, files = self.editor.metadata(), self.editor.files.files()
             return self._save_form_as_draft(meta, files)
-        return choice == "discard"
+        if choice == "discard":
+            # Changes are written off — never ask about the same state again.
+            self._baseline = self._fingerprint(meta, files)
+            return True
+        return False
 
     def _ask_unsaved_choice(self, what: str) -> str:
         """Three-way dialog; returns "save", "discard" or "cancel"."""
@@ -168,7 +172,8 @@ class MainWindow(QMainWindow):
         box.setIcon(QMessageBox.Icon.Warning)
         box.setText("The form has unsaved changes.")
         box.setInformativeText(f"Loading {what} will replace the current form.")
-        save_button = box.addButton("Save as draft", QMessageBox.ButtonRole.AcceptRole)
+        save_label = "Save draft" if self._current_draft is not None else "Save as draft"
+        save_button = box.addButton(save_label, QMessageBox.ButtonRole.AcceptRole)
         discard_button = box.addButton("Discard", QMessageBox.ButtonRole.DestructiveRole)
         box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
         box.setDefaultButton(save_button)
@@ -322,6 +327,7 @@ class MainWindow(QMainWindow):
                 self.history.clear_selection()
                 return
             self._snapshot = (self.editor.metadata(), self.editor.files.files())
+        self.library.clear_selection()
         self._viewing = entry
         self.editor.set_read_only(True)
         self.editor.files.reset_progress()
@@ -408,6 +414,7 @@ class MainWindow(QMainWindow):
         self.editor.set_template_selected(
             self._selected_template.name if self._selected_template else None
         )
+        self._reload_library()  # restore the template/draft selection highlight
 
     def _duplicate_entry(self, entry: HistoryEntry) -> None:
         meta = replace(entry.meta, identifier="") if entry.meta else ItemMetadata(title=entry.title)

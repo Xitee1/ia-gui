@@ -66,6 +66,10 @@ class _LibraryList(QWidget):
         buttons.addStretch(1)
         layout.addLayout(buttons)
 
+    def clear_selection(self) -> None:
+        self.list.clearSelection()
+        self.list.setCurrentItem(None)
+
     def populate(self, entries: list, selected_id: int | None = None) -> None:
         self.list.clear()
         for entry in entries:
@@ -166,6 +170,10 @@ class LibraryPanel(QWidget):
 
     def populate_drafts(self, drafts: list[Draft], selected_id: int | None = None) -> None:
         self.drafts.populate(drafts, selected_id)
+
+    def clear_selection(self) -> None:
+        self.templates.clear_selection()
+        self.drafts.clear_selection()
 
     def show_drafts_tab(self) -> None:
         self._tabs.setCurrentWidget(self.drafts)

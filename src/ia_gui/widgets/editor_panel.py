@@ -240,17 +240,17 @@ class EditorPanel(QWidget):
         self.custom_table.setMaximumHeight(160)
         custom_layout.addWidget(self.custom_table)
         custom_buttons = QHBoxLayout()
-        add_row = QToolButton()
-        add_row.setIcon(themed_icon("list-add", QStyle.StandardPixmap.SP_FileDialogNewFolder))
-        add_row.setToolTip("Add metadata field")
-        add_row.clicked.connect(self._add_custom_row)
+        self._add_row = QToolButton()
+        self._add_row.setIcon(themed_icon("list-add", QStyle.StandardPixmap.SP_FileDialogNewFolder))
+        self._add_row.setToolTip("Add metadata field")
+        self._add_row.clicked.connect(self._add_custom_row)
         self._remove_row = QToolButton()
         self._remove_row.setIcon(
             themed_icon("list-remove", QStyle.StandardPixmap.SP_DialogCloseButton)
         )
         self._remove_row.setToolTip("Remove selected metadata field")
         self._remove_row.clicked.connect(self._remove_custom_row)
-        custom_buttons.addWidget(add_row)
+        custom_buttons.addWidget(self._add_row)
         custom_buttons.addWidget(self._remove_row)
         custom_buttons.addStretch(1)
         custom_layout.addLayout(custom_buttons)
@@ -380,6 +380,8 @@ class EditorPanel(QWidget):
             combo.setEnabled(not read_only)
         self.license_selector.setEnabled(not read_only)
         self.custom_table.setEnabled(not read_only)
+        self._add_row.setEnabled(not read_only)
+        self._remove_row.setEnabled(not read_only)
         self.check_button.setEnabled(not read_only)
         self.files.set_locked(read_only)
         for button in (
@@ -446,6 +448,8 @@ class EditorPanel(QWidget):
         self.identifier_note.setText("&nbsp;&nbsp;·&nbsp;&nbsp;".join(parts))
 
     def _add_custom_row(self) -> None:
+        if self._read_only:
+            return
         row = self.custom_table.rowCount()
         self.custom_table.insertRow(row)
         self.custom_table.setItem(row, 0, QTableWidgetItem(""))
@@ -453,6 +457,8 @@ class EditorPanel(QWidget):
         self.custom_table.editItem(self.custom_table.item(row, 0))
 
     def _remove_custom_row(self) -> None:
+        if self._read_only:
+            return
         row = self.custom_table.currentRow()
         if row >= 0:
             self.custom_table.removeRow(row)

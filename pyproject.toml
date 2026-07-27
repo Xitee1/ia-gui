@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "ia-gui"
-version = "0.1.0"
+version = "0.1.1"
 description = "A native desktop uploader for the Internet Archive"
 readme = "README.md"
 requires-python = ">=3.12"

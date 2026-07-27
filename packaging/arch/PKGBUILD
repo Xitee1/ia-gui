@@ -9,7 +9,7 @@
 # plasma-integration. Uninstall with: sudo pacman -R ia-gui
 
 pkgname=ia-gui
-pkgver=0.1.0
+pkgver=0.1.1
 pkgrel=1
 pkgdesc="Native desktop uploader for the Internet Archive"
 arch=('any')

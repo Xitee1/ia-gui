@@ -20,12 +20,20 @@ hangs. QSettings are isolated via a test-only organization name — keep it that
 config lives in ~/.config/ia-gui/. If the machine has a real ia.ini, the test performs live
 archive.org searches; that is expected.
 
-Packaging: `packaging/arch/PKGBUILD` (build from checkout: `cd packaging/arch && makepkg -si`);
-`packaging/linux/` stages one FHS tree from a PyInstaller bundle and wraps it as .deb, .rpm (fpm)
+Packaging: `packaging/linux/` stages one FHS tree from a PyInstaller bundle and wraps it as .deb, .rpm (fpm)
 and AppImage (`DEB_TREE_ONLY=1` inspects the deb tree without dpkg-deb). The release workflow runs
 on `v*` tags — workflows must exist in the tagged commit — and supports `workflow_dispatch` as a
 dry run that uploads the packages as workflow artifacts instead of a release. Version lives in
 both `pyproject.toml` and `src/ia_gui/__init__.py`.
+
+Arch Linux: `packaging/arch/PKGBUILD` and `.SRCINFO` pin a published example for dry runs.
+On a stable `vX.Y.Z` release, `prepare-release.sh` reads the tagged source archive, verifies
+its version and regenerates the license, SHA-256 and `.SRCINFO` in a separate directory.
+The Arch Linux workflow tests the package in an Arch container. Pull requests and manual
+Arch Linux runs never publish. After the other release jobs succeed, a separate job pushes
+only the tested PKGBUILD and .SRCINFO to the AUR. Restrict the `aur` GitHub environment to
+`v*` tags and store a dedicated AUR key as its `AUR_SSH_PRIVATE_KEY` secret. Register the
+public key with the AUR maintainer account. Keep the SSH key out of the build job.
 
 ## Architecture
 

@@ -33,9 +33,18 @@ Python and Qt, so nothing else is required:
 | `ia-gui-<version>-macos-x86_64.zip` | Intel Mac | Extract the ZIP and open `ia-gui.app` |
 | `ia-gui-<version>-windows-x64.zip` | Windows x64 | Extract the entire ZIP and run `ia-gui.exe` inside the `ia-gui` folder |
 
+### Arch Linux
+
+The [ia-gui AUR package](https://aur.archlinux.org/packages/ia-gui) will be
+available from the first release that includes the AUR workflow. Install it
+with `paru -S ia-gui` or `yay -S ia-gui`. It uses the system Python and Qt
+and includes the **IA Uploader** application menu entry and icon.
+
 ### Building from source
 
-- **Arch Linux** (pacman package on the system Qt): `cd packaging/arch && makepkg -si`
+- **Arch Linux** (use a release tag and a new build directory):
+  run `bash packaging/arch/prepare-release.sh v0.1.1 build/arch` from the
+  checkout, replacing `v0.1.1` with the desired tag, then `cd build/arch && makepkg -si`.
 - **Any distribution** (needs [uv](https://docs.astral.sh/uv/) or pipx):
   `uv tool install .` and then `ia-gui --install-desktop-entry` for the
   launcher entry. Update with `uv tool install --reinstall .`

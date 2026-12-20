@@ -39,6 +39,7 @@ _STATUS_PILLS = {
     models.STATUS_UPLOADING: ("↑ uploading", "busy"),
     models.STATUS_FAILED: ("✕ failed", "err"),
     models.STATUS_CANCELED: ("⏸ canceled", "warn"),
+    models.STATUS_UNCONFIRMED: ("… unconfirmed", "warn"),
 }
 
 

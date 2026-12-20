@@ -11,7 +11,9 @@ because the web uploader is not very reliable, especially for large uploads.
 - Three-pane layout: upload history, upload editor, and a library of templates and drafts
 - Drag & drop files or folders into the upload form
 - Per-file upload progress, automatic retries, and resume of failed uploads
-  (files already present on the item are skipped by checksum)
+  (files already present on the item are skipped by checksum; files archive.org accepted
+  before an interruption are not sent again — if archive.org does not list them yet, the
+  upload checks once more after a short wait and otherwise stays open to retry later)
 - Adjustable number of attempts per file (File → Upload attempts, default 3); when
   archive.org is overloaded, the pauses between attempts grow from 30 s to 10 min
 - Templates: reusable pre-filled forms — apply one, tweak it, save it back or save as new

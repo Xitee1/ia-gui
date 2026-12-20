@@ -40,6 +40,7 @@ _STATUS_ICONS = {
     workers.FILE_DONE: ("dialog-ok-apply", QStyle.StandardPixmap.SP_DialogApplyButton),
     workers.FILE_SKIPPED: ("dialog-ok", QStyle.StandardPixmap.SP_DialogOkButton),
     workers.FILE_FAILED: ("dialog-error", QStyle.StandardPixmap.SP_MessageBoxCritical),
+    workers.FILE_UNCONFIRMED: ("dialog-warning", QStyle.StandardPixmap.SP_MessageBoxWarning),
 }
 
 _STATUS_TEXT = {
@@ -48,6 +49,7 @@ _STATUS_TEXT = {
     workers.FILE_DONE: "Uploaded",
     workers.FILE_SKIPPED: "Skipped — identical file already on archive.org",
     workers.FILE_FAILED: "Failed",
+    workers.FILE_UNCONFIRMED: "Not confirmed by archive.org yet",
 }
 
 

@@ -34,6 +34,14 @@ CREATE TABLE IF NOT EXISTS history (
     meta_json TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL
 );
+-- files S3 accepted (HTTP 200) during an upload that has not finished yet, with
+-- the md5 of the sent bytes: a resume does not send them again
+CREATE TABLE IF NOT EXISTS accepted_files (
+    identifier TEXT NOT NULL,
+    remote_name TEXT NOT NULL,
+    md5 TEXT NOT NULL,
+    PRIMARY KEY (identifier, remote_name)
+);
 """
 
 
@@ -195,4 +203,26 @@ class Storage:
 
     def delete_history(self, identifier: str) -> None:
         self._db.execute("DELETE FROM history WHERE identifier = ?", (identifier,))
+        self._db.execute("DELETE FROM accepted_files WHERE identifier = ?", (identifier,))
+        self._db.commit()
+
+    # ---------------- accepted files of unfinished uploads ----------------
+
+    def record_accepted_file(self, identifier: str, remote_name: str, md5: str) -> None:
+        self._db.execute(
+            "INSERT INTO accepted_files (identifier, remote_name, md5) VALUES (?, ?, ?)"
+            " ON CONFLICT(identifier, remote_name) DO UPDATE SET md5 = excluded.md5",
+            (identifier, remote_name, md5),
+        )
+        self._db.commit()
+
+    def accepted_files(self, identifier: str) -> dict[str, str]:
+        """Map of remote file name -> md5 of the bytes S3 accepted."""
+        rows = self._db.execute(
+            "SELECT remote_name, md5 FROM accepted_files WHERE identifier = ?", (identifier,)
+        ).fetchall()
+        return {r["remote_name"]: r["md5"] for r in rows}
+
+    def clear_accepted_files(self, identifier: str) -> None:
+        self._db.execute("DELETE FROM accepted_files WHERE identifier = ?", (identifier,))
         self._db.commit()

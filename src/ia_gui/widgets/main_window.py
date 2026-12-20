@@ -391,6 +391,7 @@ class MainWindow(QMainWindow):
             models.STATUS_FAILED,
             models.STATUS_CANCELED,
             models.STATUS_UPLOADING,
+            models.STATUS_UNCONFIRMED,
         ):
             reason = entry.detail or (
                 "The upload was canceled."
@@ -401,7 +402,7 @@ class MainWindow(QMainWindow):
                 reason += "."
             text = (
                 f"“{entry.title}” is incomplete: {reason} "
-                "Retrying resumes — finished files are skipped."
+                "Retrying resumes — files already sent are not sent again."
             )
             icon = "dialog-warning" if entry.status != models.STATUS_FAILED else "dialog-error"
             buttons.append(("Retry upload", lambda: self._retry_entry(entry)))
@@ -801,15 +802,18 @@ class MainWindow(QMainWindow):
             meta.to_ia_dict(),
             files,
             attempts=self._upload_attempts(),
+            accepted=self._storage.accepted_files(meta.identifier),
             parent=self,
         )
         self._workers.add(worker)
         worker.finished.connect(lambda w=worker: self._workers.discard(w))
         worker.file_progress.connect(self._on_upload_file_progress)
         worker.file_status.connect(self._on_upload_file_status)
+        worker.file_accepted.connect(self._on_upload_file_accepted)
         worker.status_message.connect(lambda msg: self.statusBar().showMessage(msg, 15000))
         worker.finished_ok.connect(self._upload_finished)
         worker.failed.connect(self._upload_failed)
+        worker.unconfirmed.connect(self._upload_unconfirmed)
         worker.canceled.connect(self._upload_canceled)
         self._upload_worker = worker
         self._sleep_inhibitor.acquire(f"Uploading “{meta.identifier}” to archive.org")
@@ -867,6 +871,13 @@ class MainWindow(QMainWindow):
         if self._upload_rows_visible():
             self.editor.files.set_file_status(row, status, detail)
         self._update_upload_bar()
+
+    def _on_upload_file_accepted(self, row: int, md5: str) -> None:
+        # kept until the upload finishes, so a resume does not send the file again
+        if self._uploading_identifier and row < len(self._upload_files):
+            self._storage.record_accepted_file(
+                self._uploading_identifier, self._upload_files[row].remote_name, md5
+            )
 
     def _update_upload_bar(self) -> None:
         total = self._upload_total_bytes
@@ -930,6 +941,7 @@ class MainWindow(QMainWindow):
     def _upload_finished(self) -> None:
         identifier = self._uploading_identifier or ""
         self._storage.set_history_status(identifier, models.STATUS_UPLOADED)
+        self._storage.clear_accepted_files(identifier)
         self._upload_done_common()
         self._refresh_viewing_if(identifier)
         self.statusBar().showMessage(f"Upload complete: archive.org/details/{identifier}", 15000)
@@ -945,22 +957,29 @@ class MainWindow(QMainWindow):
                 self._reload_library()
 
     def _upload_failed(self, message: str) -> None:
+        self._upload_incomplete(models.STATUS_FAILED, "failed", message, "dialog-error")
+
+    def _upload_unconfirmed(self, count: int) -> None:
+        message = f"archive.org does not list {count} file(s) accepted earlier yet"
+        self._upload_incomplete(models.STATUS_UNCONFIRMED, "incomplete", message, "dialog-warning")
+
+    def _upload_incomplete(self, status: str, outcome: str, message: str, icon: str) -> None:
         identifier = self._uploading_identifier or ""
         was_live = self._upload_editor_live
-        self._storage.set_history_status(identifier, models.STATUS_FAILED, message)
+        self._storage.set_history_status(identifier, status, message)
         self._upload_done_common()
         if was_live:
             self.editor.banner.show_message(
-                f"Upload failed: {message} — “Upload” again to resume; finished files "
-                "are skipped.",
-                "dialog-error",
+                f"Upload {outcome}: {message} — “Upload” again to resume; files already sent "
+                "are not sent again.",
+                icon,
                 [("Dismiss", self.editor.banner.hide)],
             )
         elif self._viewing is not None and self._viewing.identifier == identifier:
             self._refresh_viewing_if(identifier)
         else:
             self.statusBar().showMessage(
-                f"Upload of “{identifier}” failed: {message} — open it in History to retry.",
+                f"Upload of “{identifier}” {outcome}: {message} — open it in History to retry.",
                 15000,
             )
 
@@ -1040,8 +1059,10 @@ class MainWindow(QMainWindow):
             self._silence(
                 worker.file_progress,
                 worker.file_status,
+                worker.file_accepted,
                 worker.status_message,
                 worker.finished_ok,
+                worker.unconfirmed,
                 worker.failed,
                 worker.canceled,
             )

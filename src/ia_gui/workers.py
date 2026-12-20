@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import time
 from collections.abc import Callable
@@ -48,12 +49,14 @@ class _ProgressFile:
         self._cancel_check = cancel_check
         self._sent = 0
         self._last_emit = 0.0  # monotonic; 0 = report on the first read
+        self._md5 = hashlib.md5()  # of the bytes actually sent
 
     def read(self, size: int = -1) -> bytes:
         if self._cancel_check():
             raise UploadCanceled
         chunk = self._fh.read(size)
         self._sent += len(chunk)
+        self._md5.update(chunk)
         now = time.monotonic()
         if not chunk or now - self._last_emit >= self._EMIT_INTERVAL:
             self._last_emit = now
@@ -64,7 +67,11 @@ class _ProgressFile:
         if offset == 0 and whence == os.SEEK_SET:
             self._sent = 0
             self._last_emit = 0.0
+            self._md5 = hashlib.md5()
         return self._fh.seek(offset, whence)
+
+    def md5(self) -> str:
+        return self._md5.hexdigest()
 
     def tell(self) -> int:
         return self._fh.tell()
@@ -94,12 +101,15 @@ FILE_UPLOADING = "uploading"
 FILE_DONE = "done"
 FILE_SKIPPED = "skipped"
 FILE_FAILED = "failed"
+FILE_UNCONFIRMED = "unconfirmed"  # accepted in an earlier run, not listed on archive.org yet
 
 
 DEFAULT_ATTEMPTS_PER_FILE = 3
 RETRY_WAIT_SECONDS = 10  # after a network or server error
 # after "503 Slow Down" (archive.org overloaded); the last pause repeats
 OVERLOAD_WAITS_SECONDS = (30, 60, 120, 300, 600)
+# how long a resume waits at most before it reads the item's file list again
+CONFIRM_WAIT_SECONDS = 60
 
 
 def _is_overloaded(exc: Exception) -> bool:
@@ -117,15 +127,21 @@ class UploadWorker(QThread):
     Resume compares target name and local md5 with the item's file list:
     matching files are skipped, so re-running a failed upload continues where
     it stopped. archive.org lists an accepted file only after processing it,
-    which can take hours under load; until then the file is uploaded again —
-    nothing ties an upload to its processing task, and a skip needs proof.
+    which can take hours under load. Files S3 accepted in an interrupted run
+    (`accepted`: remote name -> md5 of the sent bytes) are therefore not sent
+    again while unchanged: after the other files, the file list is read once
+    more (at most CONFIRM_WAIT_SECONDS after the first read). Files it still
+    lacks stay open and the run ends with `unconfirmed` instead of
+    `finished_ok`.
     """
 
     status_message = Signal(str)
     # byte counts are `object`: Qt's signal int is 32-bit and files exceed 2 GiB
     file_progress = Signal(int, object, object)  # row, bytes sent, bytes total
     file_status = Signal(int, str, str)  # row, FILE_* constant, detail
+    file_accepted = Signal(int, str)  # row, md5 of the sent bytes (S3 answered 200)
     finished_ok = Signal()
+    unconfirmed = Signal(int)  # number of files archive.org has not listed yet
     failed = Signal(str)
     canceled = Signal()
 
@@ -136,6 +152,7 @@ class UploadWorker(QThread):
         metadata: dict,
         files: list[UploadFile],
         attempts: int = DEFAULT_ATTEMPTS_PER_FILE,
+        accepted: dict[str, str] | None = None,
         parent=None,
     ):
         super().__init__(parent)
@@ -144,6 +161,7 @@ class UploadWorker(QThread):
         self._metadata = metadata
         self._files = files
         self._attempts = max(1, attempts)
+        self._accepted = accepted or {}
         self._cancel = False
 
     def cancel(self) -> None:
@@ -165,31 +183,55 @@ class UploadWorker(QThread):
         if item.exists:
             self.status_message.emit("Item exists — checking which files are already uploaded…")
             remote_md5s = ia_client.remote_file_md5s(self._session, self._identifier)
+        confirm_deadline = time.monotonic() + CONFIRM_WAIT_SECONDS
 
-        needs_upload: list[bool] = []
+        upload_rows: list[int] = []
+        unconfirmed: dict[int, str] = {}  # row -> local md5
         for row, f in enumerate(self._files):
             if self._cancel:
                 raise UploadCanceled
             remote = remote_md5s.get(f.remote_name)
-            if remote:
+            accepted = self._accepted.get(f.remote_name)
+            if remote or accepted:
                 self.file_status.emit(row, FILE_HASHING, "comparing checksums")
-                if ia_client.file_md5(f.path) == remote:
-                    needs_upload.append(False)
+                local = ia_client.file_md5(f.path)
+                if local == remote:
                     self.file_status.emit(row, FILE_SKIPPED, "already on archive.org")
                     continue
-            needs_upload.append(True)
-
-        upload_rows = [row for row, needed in enumerate(needs_upload) if needed]
-        if not upload_rows:
-            self.status_message.emit("All files were already uploaded.")
-            self.finished_ok.emit()
-            return
-        last_row = upload_rows[-1]
+                if local == accepted:
+                    unconfirmed[row] = local
+                    self.file_status.emit(
+                        row, FILE_UNCONFIRMED, "accepted earlier, checking again shortly"
+                    )
+                    continue
+            upload_rows.append(row)
 
         for row in upload_rows:
             f = self._files[row]
-            self._upload_one(item, row, f, queue_derive=(row == last_row))
+            self._upload_one(item, row, f, queue_derive=(row == upload_rows[-1]))
 
+        if unconfirmed:
+            self.status_message.emit(
+                f"Waiting for archive.org to list {len(unconfirmed)} file(s) accepted earlier…"
+            )
+            self._pause(confirm_deadline - time.monotonic())
+            remote_md5s = ia_client.remote_file_md5s(self._session, self._identifier)
+            for row, local in list(unconfirmed.items()):
+                if remote_md5s.get(self._files[row].remote_name) == local:
+                    del unconfirmed[row]
+                    self.file_status.emit(row, FILE_SKIPPED, "already on archive.org")
+                else:
+                    self.file_status.emit(
+                        row,
+                        FILE_UNCONFIRMED,
+                        "accepted earlier, not listed on archive.org yet — retry later to check",
+                    )
+            if unconfirmed:
+                self.unconfirmed.emit(len(unconfirmed))
+                return
+
+        if not upload_rows:
+            self.status_message.emit("All files were already uploaded.")
         self.finished_ok.emit()
 
     def _upload_one(self, item, row: int, f: UploadFile, queue_derive: bool) -> None:
@@ -222,6 +264,7 @@ class UploadWorker(QThread):
                     checksum=False,
                     retries=0,
                 )
+                self.file_accepted.emit(row, body.md5())
                 self.file_progress.emit(row, total, total)
                 self.file_status.emit(row, FILE_DONE, "")
                 return

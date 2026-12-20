@@ -59,19 +59,24 @@ Rules that exist because their violation shipped a bug:
 Upload reliability (`UploadWorker`): one `item.upload_file()` per file so each gets progress,
 retries and status. Resume = compare local md5 against the item's existing files and skip matches
 (checksum=False on the lib call; we do it ourselves). archive.org lists an accepted file only after
-processing it, which can take hours under load; until then a resume uploads it again. That is
-deliberate: neither the S3 response nor the documented task data ties an upload to its archive.php
-task, so tasks must not decide whether a file is skipped. `UploadFile.remote_name` is normalized to
-`/` (Windows folder uploads). Attempts per file include the first (QSettings
-`upload/attempts_per_file`, default 3); the lib call runs with retries=0 so every PUT is one counted
-attempt and every pause is ours and cancelable: 10 s after errors, 30 s/1/2/5/10 min (last repeats)
-after 503 Slow Down. Progress and cancellation both live in `_ProgressFile`, a file wrapper whose
-`read()` reports bytes and raises `UploadCanceled` when the flag is set. `_ProgressFile` must keep
-exposing `mode`, `name` and `fileno` — requests introspects the body (`super_len` reads `.mode`); a
-missing attribute fails every upload. `queue_derive` only on the last uploaded file. A running
-upload holds a sleep inhibitor (`power.py`: logind block:sleep fd, PowerManagement fallback;
-best-effort no-op without D-Bus) — acquired in `_launch_upload`, released in `_upload_done_common`,
-and by process exit if the app dies.
+processing it, which can take hours under load. So every S3-accepted file of an unfinished upload is
+stored with the md5 of the sent bytes (`accepted_files` table via `file_accepted`, cleared in
+`_upload_finished` and with the history entry). A resume does not send such a file again while its
+md5 matches: after the other files it reads the file list once more (at most `CONFIRM_WAIT_SECONDS`
+= 60 s after the first read, cancelable); files still missing stay `FILE_UNCONFIRMED` and the run
+ends with `unconfirmed` → history status `unconfirmed`, never as uploaded. Only name + md5 in the
+file list confirm a file — neither the S3 response nor the documented task data ties an upload to
+its archive.php task, so tasks must not decide. `UploadFile.remote_name` is normalized to `/`
+(Windows folder uploads). Attempts per file include the first (QSettings `upload/attempts_per_file`,
+default 3); the lib call runs with retries=0 so every PUT is one counted attempt and every pause is
+ours and cancelable: 10 s after errors, 30 s/1/2/5/10 min (last repeats) after 503 Slow Down.
+Progress and cancellation both live in `_ProgressFile`, a file wrapper whose `read()` reports bytes
+and raises `UploadCanceled` when the flag is set. `_ProgressFile` must keep exposing `mode`, `name`
+and `fileno` — requests introspects the body (`super_len` reads `.mode`); a missing attribute fails
+every upload. `queue_derive` only on the last uploaded file. A running upload holds a sleep
+inhibitor (`power.py`: logind block:sleep fd, PowerManagement fallback; best-effort no-op without
+D-Bus) — acquired in `_launch_upload`, released in `_upload_done_common`, and by process exit if the
+app dies.
 
 The upload is decoupled from the editor: worker signals land in `MainWindow._on_upload_file_*`,
 which feed the always-visible overall bar (`editor.upload_bar`) and the history card

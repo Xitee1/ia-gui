@@ -161,6 +161,7 @@ STATUS_UPLOADING = "uploading"
 STATUS_UPLOADED = "uploaded"
 STATUS_FAILED = "failed"
 STATUS_CANCELED = "canceled"
+STATUS_UNCONFIRMED = "unconfirmed"  # every file sent, some not listed by archive.org yet
 
 
 @dataclass

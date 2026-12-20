@@ -485,6 +485,9 @@ assert not no_dbus.active  # no D-Bus anywhere: silent no-op
 no_dbus.release()
 print("SLEEP INHIBITOR PASSED")
 
+print("ALL SMOKE TESTS PASSED")
+
+# proper shutdown path
 # --- regression: quitting while a network request hangs must not abort ---
 # closeEvent used to wait 3s for workers, then let Qt destroy the still running
 # QThread: "QThread: Destroyed while thread is still running", exit code 134.
@@ -511,5 +514,3 @@ while not quit_calls and time.time() < deadline:
 assert quit_calls, "app never quit after the worker returned"
 assert not window._running_workers()
 print("QUIT WITH PENDING REQUEST PASSED")
-
-print("ALL SMOKE TESTS PASSED")

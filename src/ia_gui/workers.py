@@ -8,9 +8,20 @@ import time
 from collections.abc import Callable
 
 from PySide6.QtCore import QThread, Signal
+from requests.exceptions import ConnectionError as RequestConnectionError
+from requests.exceptions import ProxyError
 
 from ia_gui import ia_client
 from ia_gui.models import UploadFile
+
+
+def _error_message(exc: Exception) -> str:
+    # Requests reports SOCKS connection failures as ordinary connection errors.
+    if isinstance(exc, ProxyError) or (
+        isinstance(exc, RequestConnectionError) and "SOCKS" in str(exc)
+    ):
+        return "Proxy connection failed. Check File → Proxy settings…"
+    return str(exc)
 
 
 class FnWorker(QThread):
@@ -27,7 +38,7 @@ class FnWorker(QThread):
         try:
             self.result.emit(self._fn())
         except Exception as exc:  # noqa: BLE001 - surfaced to the UI
-            self.error.emit(str(exc))
+            self.error.emit(_error_message(exc))
 
 
 class UploadCanceled(Exception):
@@ -173,7 +184,7 @@ class UploadWorker(QThread):
         except UploadCanceled:
             self.canceled.emit()
         except Exception as exc:  # noqa: BLE001 - surfaced to the UI
-            self.failed.emit(str(exc))
+            self.failed.emit(_error_message(exc))
 
     def _run(self) -> None:
         item = self._session.get_item(self._identifier)
@@ -268,7 +279,7 @@ class UploadWorker(QThread):
             except UploadCanceled:
                 raise
             except Exception as exc:  # noqa: BLE001 - retried, then surfaced
-                last_error = str(exc)
+                last_error = _error_message(exc)
             finally:
                 body.close()
             if attempt == self._attempts:

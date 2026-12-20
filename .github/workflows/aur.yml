@@ -22,7 +22,8 @@ jobs:
       - name: Install build and runtime dependencies
         run: |
           pacman -Syu --noconfirm --needed base-devel git desktop-file-utils \
-            python-build python-hatchling python-installer pyside6 python-internetarchive
+            python-build python-hatchling python-installer pyside6 python-internetarchive \
+            python-requests python-pysocks python-keyring
           useradd --create-home builder
       - uses: actions/checkout@v4
         with:

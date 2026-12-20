@@ -23,6 +23,7 @@ because the web uploader is not very reliable, especially for large uploads.
 - Upload history combining uploads made by the app with items fetched from your
   archive.org account
 - Identifier availability check and auto-suggestion from the title
+- Optional HTTP, HTTPS or SOCKS5 proxy for ia-gui
 - Custom metadata key/value pairs, same as the web uploader's "additional metadata"
 
 ## Installation
@@ -59,8 +60,22 @@ Choose one AUR package. Both use the system Python and Qt and include the
   `uv tool install .` and then `ia-gui --install-desktop-entry` for the
   launcher entry. Update with `uv tool install --reinstall .`
 
-Sign in once via *File → Account…* (credentials are handled by the `internetarchive`
-library and stored in its own `ia.ini`; the app never stores your password).
+Sign in once via *File → Account…*. The `internetarchive` library saves API keys and
+cookies in `ia.ini`. The app never saves your archive.org password.
+
+### Proxy settings
+
+Open **File → Proxy settings…** before signing in to choose HTTP, HTTPS or SOCKS5.
+Enter a hostname or IP address and a port. If the proxy requires authentication,
+enter its username and password. Passwords are stored in Windows Credential Manager,
+macOS Keychain or the desktop Secret Service on Linux. No keyring is needed for
+proxies without a password.
+
+The setting applies to sign-in, history, identifier checks and uploads in ia-gui.
+SOCKS5 also resolves destination names on the proxy. If the proxy fails, ia-gui
+reports the error and never retries directly. Finish or cancel an active upload
+before switching proxies. Choose **System default** to restore the usual network
+settings. Links opened in your web browser use the browser's own settings.
 
 ## Development
 

@@ -1,9 +1,7 @@
 # Maintainer: Xitee
 #
-# AUR-style PKGBUILD building from the release tarball. Also works straight
-# from a checkout: cd packaging/arch && makepkg -si
-# After a release: bump pkgver, update sha256sums (updpkgsums), then
-# regenerate .SRCINFO with: makepkg --printsrcinfo > .SRCINFO
+# The release workflow fills in the version, license and archive checksum
+# for the selected tag before building and publishing this recipe.
 
 pkgname=ia-gui
 pkgver=0.1.1
@@ -11,7 +9,7 @@ pkgrel=1
 pkgdesc="Native desktop uploader for the Internet Archive"
 arch=('any')
 url="https://github.com/Xitee1/ia-gui"
-license=('AGPL-3.0-or-later')
+license=('MIT')
 depends=('pyside6' 'python-internetarchive')
 makedepends=('python-build' 'python-installer' 'python-hatchling')
 options=('!debug')

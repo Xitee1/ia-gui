@@ -1,0 +1,85 @@
+name: Arch Linux
+
+on:
+  workflow_call:
+  workflow_dispatch: {}  # Build only
+  pull_request:
+    paths:
+      - pyproject.toml
+      - src/ia_gui/**
+      - packaging/arch/**
+      - .github/workflows/aur.yml
+      - .github/workflows/release.yml
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    container: archlinux:base
+    steps:
+      - name: Install build and runtime dependencies
+        run: |
+          pacman -Syu --noconfirm --needed base-devel git desktop-file-utils \
+            python-build python-hatchling python-installer pyside6 python-internetarchive
+          useradd --create-home builder
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and check the package on Arch Linux
+        shell: bash
+        run: |
+          version=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')
+          cp -r packaging/arch /home/builder/arch
+          prepare=(runuser -u builder -- bash /home/builder/arch/prepare-release.sh)
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            "${prepare[@]}" "$GITHUB_REF_NAME" /home/builder/ia-gui
+          else
+            # Test the checked-out PR or manual ref, even before its tag exists.
+            git -c safe.directory="$GITHUB_WORKSPACE" archive --format=tar.gz --prefix="ia-gui-$version/" HEAD |
+              "${prepare[@]}" "v$version" /home/builder/ia-gui --from-stdin
+          fi
+          cd /home/builder/ia-gui
+          runuser -u builder -- makepkg --noconfirm
+          pacman -U --noconfirm ./*.pkg.tar.zst
+          runuser -u builder -- python -c 'import ia_gui; print(ia_gui.__version__)' | grep -Fx "$version"
+          desktop-file-validate /usr/share/applications/ia-gui.desktop
+          grep -Fx 'Exec=ia-gui' /usr/share/applications/ia-gui.desktop
+          test -s /usr/share/icons/hicolor/scalable/apps/ia-gui.svg
+          runuser -u builder -- ia-gui --install-desktop-entry
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push'
+        with:
+          name: aur-recipe
+          path: |
+            /home/builder/ia-gui/PKGBUILD
+            /home/builder/ia-gui/.SRCINFO
+          include-hidden-files: true
+          if-no-files-found: error
+
+  publish:
+    needs: package
+    if: github.repository == 'Xitee1/ia-gui' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    environment: aur
+    concurrency: aur-publish
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: aur-recipe
+          path: recipe
+      - name: Publish the tested recipe to the AUR
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+        run: |
+          : "${AUR_SSH_PRIVATE_KEY:?Configure the aur environment before publishing}"
+          eval "$(ssh-agent -s)"
+          trap 'ssh-agent -k >/dev/null' EXIT
+          ssh-add - <<< "$AUR_SSH_PRIVATE_KEY"
+          unset AUR_SSH_PRIVATE_KEY
+          export GIT_SSH_COMMAND="ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$PWD/packaging/arch/known_hosts"
+          bash packaging/arch/publish.sh recipe

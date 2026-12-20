@@ -73,7 +73,8 @@ API `{"error": ...}` response means the file list is unknown, not empty:
 (new item, nothing listed yet). `UploadFile.remote_name` is normalized to `/` (Windows folder
 uploads). Attempts per file include the first (QSettings `upload/attempts_per_file`, default 3); the
 lib call runs with retries=0 so every PUT is one counted attempt and every pause is ours and
-cancelable: 10 s after errors, 30 s/1/2/5/10 min (last repeats) after 503 Slow Down. Progress and
+cancelable. All upload errors use the same delay per file, starting at 30 s and doubling up
+to 10 min. The dialog uses the same initial delay and cap as the worker. Progress and
 cancellation both live in `_ProgressFile`, a file wrapper whose `read()` reports bytes and raises
 `UploadCanceled` when the flag is set. `_ProgressFile` must keep exposing `mode`, `name` and
 `fileno` — requests introspects the body (`super_len` reads `.mode`); a missing attribute fails

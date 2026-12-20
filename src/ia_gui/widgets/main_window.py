@@ -1008,8 +1008,10 @@ class MainWindow(QMainWindow):
         value, ok = QInputDialog.getInt(
             self,
             "Upload attempts",
+            f"The retry delay starts at {workers.INITIAL_RETRY_SECONDS} seconds and doubles\n"
+            f"with each retry, up to {workers.MAX_RETRY_SECONDS // 60} minutes.\n\n"
             "Attempts per file, including the first one\n"
-            "(applies to the next upload):",
+            "(applies to the next upload)",
             self._upload_attempts(),
             1,
             99,

@@ -760,24 +760,36 @@ assert storage.accepted_files("resume-test") == {}
 assert storage.accepted_files("other-item") == {"a.bin": "333"}
 print("UPLOAD RESUME PASSED")
 
-# --- retries (issue #3): attempts include the first; overload pauses grow ---
+# --- retries (issue #3): all errors follow the same backoff per file ---
 one = [up_files[0]]
 clock = _FakeClock()
-item = _FakeItem(outcomes=[_HTTPError(503), _HTTPError(503), ConnectionError("reset")],
-                 clock=clock)
-_w, log = run_worker(item, files=one, attempts=4, clock=clock)
+item = _FakeItem(
+    outcomes=[ConnectionError("reset"), _HTTPError(503), ConnectionError("reset"), _HTTPError(500)],
+    clock=clock,
+)
+_w, log = run_worker(item, files=one, attempts=5, clock=clock)
 assert log["end"] == "ok", log
-assert [c[2] for c in item.calls] == [0, 30, 90, 100], item.calls  # 30 s, 1 min, then 10 s
-assert any("attempt 2/4 in 30 s" in m for m in log["messages"]), log["messages"]
-assert any("attempt 3/4 in 1 min" in m for m in log["messages"]), log["messages"]
-assert any("attempt 4/4 in 10 s" in m for m in log["messages"]), log["messages"]
+assert [c[2] for c in item.calls] == [0, 30, 90, 210, 450], item.calls
+for attempt, wait in enumerate(["30 s", "1 min", "2 min", "4 min"], start=2):
+    assert any(f"attempt {attempt}/5 in {wait}" in m for m in log["messages"]), log["messages"]
+
+# a new file starts immediately and its first retry waits 30 seconds again
+clock = _FakeClock()
+item = _FakeItem(
+    outcomes=[ConnectionError("reset"), _HTTPError(503), None, _HTTPError(500), None],
+    clock=clock,
+)
+_w, log = run_worker(item, files=two, attempts=3, clock=clock)
+assert log["end"] == "ok", log
+assert [c[2] for c in item.calls] == [0, 30, 90, 90, 120], item.calls
 
 # the pause sequence ends at 10 minutes and repeats; after the last attempt it fails
 clock = _FakeClock()
-item = _FakeItem(outcomes=[_HTTPError(503)] * 7, clock=clock)
-_w, log = run_worker(item, files=one, attempts=7, clock=clock)
+item = _FakeItem(outcomes=[_HTTPError(503)] * 8, clock=clock)
+_w, log = run_worker(item, files=one, attempts=8, clock=clock)
 times = [c[2] for c in item.calls]
-assert [b - a for a, b in itertools.pairwise(times)] == [30, 60, 120, 300, 600, 600], times
+assert [b - a for a, b in itertools.pairwise(times)] == [30, 60, 120, 240, 480, 600, 600], times
+assert clock.now == times[-1], clock.now
 assert log["end"].startswith("failed: a.bin: 503"), log
 assert log["status"][0][0] == workers.FILE_FAILED
 
@@ -788,7 +800,7 @@ _w, log = run_worker(item, files=one, attempts=1, clock=clock)
 assert len(item.calls) == 1 and clock.now == 0 and log["end"].startswith("failed"), log
 
 # the real library with retries=0 turns S3's "503 Slow Down" into exactly one failed
-# request whose exception the worker treats as overload (transport faked: no network)
+# request per attempt (transport faked: no network)
 import io  # noqa: E402
 
 import requests  # noqa: E402
@@ -817,10 +829,10 @@ clock = _FakeClock()
 _w, log = run_worker(real_item, files=one, attempts=2, clock=clock)
 assert log["end"] == "ok", log
 assert sends == ["https://s3.us.archive.org/resume-test/a.bin"] * 2, sends
-assert clock.now == 30, clock.now  # overload pause, not the 10 s error pause
+assert clock.now == 30, clock.now
 assert any("attempt 2/2 in 30 s" in m for m in log["messages"]), log["messages"]
 
-# cancel during an overload pause stops within a second, without another attempt
+# cancel during a pause stops within a second, without another attempt
 clock = _FakeClock()
 item = _FakeItem(outcomes=[_HTTPError(503)] * 3, clock=clock)
 _w, log = run_worker(
@@ -833,8 +845,15 @@ assert len(item.calls) == 1 and clock.now <= 6, (item.calls, clock.now)
 # the attempts setting: default 3, stored in QSettings, passed to the worker
 QSettings().remove("upload/attempts_per_file")
 assert window._upload_attempts() == 3
-mw.QInputDialog.getInt = staticmethod(lambda *a, **k: (6, True))
-window._edit_upload_attempts()
+
+
+with mock.patch.object(mw.QInputDialog, "getInt", return_value=(6, True)) as dialog:
+    window._edit_upload_attempts()
+    _, _, label, current, minimum, maximum = dialog.call_args.args
+    assert (current, minimum, maximum) == (3, 1, 99)
+    assert "30 seconds" in label and "doubles" in label and "10 minutes" in label, label
+with mock.patch.object(mw.QInputDialog, "getInt", return_value=(1, False)):
+    window._edit_upload_attempts()
 assert window._upload_attempts() == 6
 assert QSettings().value("upload/attempts_per_file", type=int) == 6
 

@@ -14,8 +14,10 @@ because the web uploader is not very reliable, especially for large uploads.
   (files already present on the item are skipped by checksum; files archive.org accepted
   before an interruption are not sent again — if archive.org does not list them yet, the
   upload checks once more after a short wait and otherwise stays open to retry later)
-- Adjustable number of attempts per file (File → Upload attempts, default 3); when
-  archive.org is overloaded, the pauses between attempts grow from 30 s to 10 min
+- **File → Upload attempts** sets the maximum attempts per file from the next upload.
+  The default of 3 allows up to 2 retries. Set 1 to disable retries.
+  The first attempt for each file starts immediately. The retry delay starts at
+  30 seconds and doubles with each retry, up to 10 minutes. You can cancel while waiting.
 - Templates: reusable pre-filled forms — apply one, tweak it, save it back or save as new
 - Drafts: work-in-progress uploads including the selected files
 - Upload history combining uploads made by the app with items fetched from your

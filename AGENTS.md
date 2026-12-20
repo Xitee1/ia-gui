@@ -60,6 +60,9 @@ Rules that exist because their violation shipped a bug:
   held in `self._workers` until `finished`). Never store a worker in a reassignable attribute —
   dropping the last reference to a running QThread aborts the process. Stale results are handled
   by guards in the callbacks (e.g. "is this still the viewed entry?"), not by cancellation.
+  Quitting never waits on a thread with a timeout: `closeEvent` hides the window and
+  `_worker_finished()` quits once the last worker has returned (a blocking request cannot be
+  interrupted).
 - **Styling**: never use `setEnabled(False)` to gray out text (unreadable on Breeze) — use the
   palette-derived helpers in `widgets/common.py` (`make_secondary`, `semantic_color`,
   `accent_button_css`, `card`). No hard-coded theme colors anywhere; the app must follow the

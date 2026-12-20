@@ -12,6 +12,7 @@ from pathlib import Path
 from PySide6.QtCore import QSettings, QThread, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
+    QApplication,
     QInputDialog,
     QLabel,
     QMainWindow,
@@ -68,6 +69,7 @@ class MainWindow(QMainWindow):
         # Every running worker is kept here until its thread has finished;
         # dropping the last reference to a running QThread aborts the process.
         self._workers: set[QThread] = set()
+        self._quitting = False  # window closed, waiting for running workers
 
         self.history = HistoryPanel()
         self.editor = EditorPanel()
@@ -140,9 +142,17 @@ class MainWindow(QMainWindow):
         self._workers.add(worker)
         worker.result.connect(on_result)
         worker.error.connect(on_error)
-        worker.finished.connect(lambda w=worker: self._workers.discard(w))
+        worker.finished.connect(lambda w=worker: self._worker_finished(w))
         worker.start()
         return worker
+
+    def _worker_finished(self, worker: QThread) -> None:
+        self._workers.discard(worker)
+        if self._quitting and not self._running_workers():
+            QApplication.quit()
+
+    def _running_workers(self) -> list[QThread]:
+        return [w for w in self._workers if w.isRunning()]
 
     @staticmethod
     def _pad(widget: QWidget) -> QWidget:
@@ -806,7 +816,7 @@ class MainWindow(QMainWindow):
             parent=self,
         )
         self._workers.add(worker)
-        worker.finished.connect(lambda w=worker: self._workers.discard(w))
+        worker.finished.connect(lambda w=worker: self._worker_finished(w))
         worker.file_progress.connect(self._on_upload_file_progress)
         worker.file_status.connect(self._on_upload_file_status)
         worker.file_accepted.connect(self._on_upload_file_accepted)
@@ -1051,6 +1061,10 @@ class MainWindow(QMainWindow):
                 signal.disconnect()
 
     def closeEvent(self, event) -> None:
+        if self._quitting:
+            # already shut down, only waiting for running workers to return
+            event.setAccepted(not self._running_workers())
+            return
         if self._upload_worker is not None:
             answer = QMessageBox.question(
                 self,
@@ -1072,21 +1086,28 @@ class MainWindow(QMainWindow):
                 worker.canceled,
             )
             worker.cancel()
-            worker.wait(8000)
             if self._uploading_identifier:
                 self._storage.set_history_status(
                     self._uploading_identifier,
                     models.STATUS_CANCELED,
                     "Canceled on quit — upload again to resume.",
                 )
+        self._ident_timer.stop()
         for worker in list(self._workers):
             if isinstance(worker, FnWorker):
                 self._silence(worker.result, worker.error)
-            if worker.isRunning():
-                worker.wait(3000)
         self._save_window_state()
         self._storage.close()
-        event.accept()
+        self._quitting = True
+        if not self._running_workers():
+            event.accept()
+            return
+        # Destroying a running QThread aborts the process, and a blocking
+        # network call cannot be interrupted. So the window goes away now and
+        # _worker_finished() quits once the last worker has returned; the
+        # internetarchive library's request timeouts bound that wait.
+        event.ignore()
+        self.hide()
 
 
 def default_db_path() -> Path:

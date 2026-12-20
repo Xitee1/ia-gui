@@ -910,6 +910,29 @@ print("UPLOAD RETRIES PASSED")
 print("ALL SMOKE TESTS PASSED")
 
 # proper shutdown path
-window.close()
+# --- regression: quitting while a network request hangs must not abort ---
+# closeEvent used to wait 3s for workers, then let Qt destroy the still running
+# QThread: "QThread: Destroyed while thread is still running", exit code 134.
+# Now the window goes away at once and the app quits when the request returns.
+import threading  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
+
+quit_calls = []
+mw.QApplication = SimpleNamespace(quit=lambda: quit_calls.append(time.monotonic()))
+release = threading.Event()
+hanging = window._spawn(lambda: release.wait(30), lambda r: None, lambda msg: None)
+started = time.monotonic()
+window.close()  # the shutdown path, exactly like File -> Quit
 app.processEvents()
-print("CLEAN SHUTDOWN OK")
+assert time.monotonic() - started < 1.0, "close() blocked on the running worker"
+assert not window.isVisible()
+assert hanging.isRunning() and hanging in window._workers
+assert not quit_calls, "quit before the worker returned"
+release.set()
+deadline = time.time() + 10
+while not quit_calls and time.time() < deadline:
+    app.processEvents()
+    time.sleep(0.02)
+assert quit_calls, "app never quit after the worker returned"
+assert not window._running_workers()
+print("QUIT WITH PENDING REQUEST PASSED")

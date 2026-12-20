@@ -40,15 +40,14 @@ Choose one AUR package. Both use the system Python and Qt and include the
 
 - [ia-gui-git](https://aur.archlinux.org/packages/ia-gui-git) builds the latest
   `main` branch. Install with `paru -S ia-gui-git` or `yay -S ia-gui-git`.
-- [ia-gui](https://aur.archlinux.org/packages/ia-gui) tracks stable releases,
-  starting with the first release that includes the AUR workflow.
+- [ia-gui](https://aur.archlinux.org/packages/ia-gui) tracks stable releases starting with 0.1.2.
   Install with `paru -S ia-gui` or `yay -S ia-gui`.
 
 ### Building from source
 
 - **Arch Linux** (use a release tag and a new build directory):
-  run `bash packaging/arch/prepare-release.sh v0.1.1 build/arch` from the
-  checkout, replacing `v0.1.1` with the desired tag, then `cd build/arch && makepkg -si`.
+  run `bash packaging/arch/prepare-release.sh v0.1.2 build/arch` from the
+  checkout, replacing `v0.1.2` with the desired tag, then `cd build/arch && makepkg -si`.
 - **Any distribution** (needs [uv](https://docs.astral.sh/uv/) or pipx):
   `uv tool install .` and then `ia-gui --install-desktop-entry` for the
   launcher entry. Update with `uv tool install --reinstall .`

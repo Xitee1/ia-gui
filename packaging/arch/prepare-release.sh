@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Generate a standalone AUR recipe for a published source tag.
+# Generate a recipe for a release tag or test a checkout archive on stdin.
 set -euo pipefail
 
-tag=${1:?Usage: prepare-release.sh vX.Y.Z output-directory}
+tag=${1:?Usage: prepare-release.sh vX.Y.Z output-directory [--from-stdin]}
 out=${2:?Missing output directory}
 if [[ ! $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     echo "Expected a stable vX.Y.Z tag, got $tag" >&2
@@ -15,8 +15,14 @@ mkdir -p "$(dirname "$out")"
 mkdir "$out"
 cp "$(dirname "$0")/PKGBUILD" "$out/"
 cd "$out"
-curl --fail --location --silent --show-error --retry 3 \
-    "https://github.com/Xitee1/ia-gui/archive/refs/tags/$tag.tar.gz" -o "$archive"
+if [[ ${3:-} == --from-stdin ]]; then
+    cat > "$archive"
+    # A checkout is local to this build. Never fetch a same-version release.
+    sed -i "s/^source=.*/source=('$archive')/" PKGBUILD
+else
+    curl --fail --location --silent --show-error --retry 3 \
+        "https://github.com/Xitee1/ia-gui/archive/refs/tags/$tag.tar.gz" -o "$archive"
+fi
 checksum=$(sha256sum "$archive" | cut -d ' ' -f1)
 
 # The first releases used MIT. Read the metadata from the actual source

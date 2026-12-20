@@ -26,11 +26,13 @@ on `v*` tags — workflows must exist in the tagged commit — and supports `wor
 dry run that uploads the packages as workflow artifacts instead of a release. Version lives in
 both `pyproject.toml` and `src/ia_gui/__init__.py`.
 
-Arch Linux: `packaging/arch/PKGBUILD` and `.SRCINFO` pin a published example for dry runs.
-On a stable `vX.Y.Z` release, `prepare-release.sh` reads the tagged source archive, verifies
-its version and regenerates the license, SHA-256 and `.SRCINFO` in a separate directory.
-The Arch Linux workflow tests the package in an Arch container. Pull requests and manual
-Arch Linux runs never publish. After the other release jobs succeed, a separate job pushes
+Arch Linux: `packaging/arch/PKGBUILD` and `.SRCINFO` pin an example of a published release.
+PR and manual Arch builds use `git archive` of the checkout as a local source and never
+publish it. Only stable `vX.Y.Z` tag pushes call the AUR workflow from Release. Prerelease
+tags skip the AUR job. For stable releases, `prepare-release.sh` verifies the version in the
+downloaded tag archive and generates the license, SHA-256 and `.SRCINFO` in a separate
+directory. Both paths test the installed version, launcher and icon in an Arch container.
+After the other release jobs succeed, a separate job pushes
 only the tested PKGBUILD and .SRCINFO to the AUR. Restrict the `aur` GitHub environment to
 `v*` tags and store a dedicated AUR key as its `AUR_SSH_PRIVATE_KEY` secret. Register the
 public key with the AUR maintainer account. Keep the SSH key out of the build job.

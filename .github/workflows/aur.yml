@@ -5,6 +5,8 @@ on:
   workflow_dispatch: {}  # Build only
   pull_request:
     paths:
+      - pyproject.toml
+      - src/ia_gui/**
       - packaging/arch/**
       - .github/workflows/aur.yml
       - .github/workflows/release.yml
@@ -28,24 +30,26 @@ jobs:
       - name: Build and check the package on Arch Linux
         shell: bash
         run: |
-          tag="$GITHUB_REF_NAME"
-          if [[ "$GITHUB_EVENT_NAME" != push ]]; then
-            tag="v$(sed -n 's/^pkgver=//p' packaging/arch/PKGBUILD)"
-          fi
+          version=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')
           cp -r packaging/arch /home/builder/arch
-          runuser -u builder -- bash /home/builder/arch/prepare-release.sh "$tag" /home/builder/ia-gui
-          if [[ "$GITHUB_EVENT_NAME" != push ]]; then
-            diff -u packaging/arch/PKGBUILD /home/builder/ia-gui/PKGBUILD
-            diff -u packaging/arch/.SRCINFO /home/builder/ia-gui/.SRCINFO
+          prepare=(runuser -u builder -- bash /home/builder/arch/prepare-release.sh)
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            "${prepare[@]}" "$GITHUB_REF_NAME" /home/builder/ia-gui
+          else
+            # Test the checked-out PR or manual ref, even before its tag exists.
+            git -c safe.directory="$GITHUB_WORKSPACE" archive --format=tar.gz --prefix="ia-gui-$version/" HEAD |
+              "${prepare[@]}" "v$version" /home/builder/ia-gui --from-stdin
           fi
           cd /home/builder/ia-gui
           runuser -u builder -- makepkg --noconfirm
           pacman -U --noconfirm ./*.pkg.tar.zst
+          runuser -u builder -- python -c 'import ia_gui; print(ia_gui.__version__)' | grep -Fx "$version"
           desktop-file-validate /usr/share/applications/ia-gui.desktop
           grep -Fx 'Exec=ia-gui' /usr/share/applications/ia-gui.desktop
           test -s /usr/share/icons/hicolor/scalable/apps/ia-gui.svg
           runuser -u builder -- ia-gui --install-desktop-entry
       - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push'
         with:
           name: aur-recipe
           path: |

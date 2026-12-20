@@ -870,11 +870,11 @@ class MainWindow(QMainWindow):
             self.editor.files.set_file_status(row, status, detail)
         self._update_upload_bar()
 
-    def _on_upload_file_uploaded(self, row: int, md5: str) -> None:
-        # remembered so a resume skips it while archive.org has not listed it yet
+    def _on_upload_file_uploaded(self, row: int, md5: str, task_id: int) -> None:
+        # remembered so a resume skips it while its archive.php task is pending
         if self._uploading_identifier and row < len(self._upload_files):
             self._storage.record_uploaded_file(
-                self._uploading_identifier, self._upload_files[row].remote_name, md5
+                self._uploading_identifier, self._upload_files[row].remote_name, md5, task_id
             )
 
     def _update_upload_bar(self) -> None:

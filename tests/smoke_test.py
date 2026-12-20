@@ -501,8 +501,9 @@ with mock.patch.object(models.os, "sep", "\\"):
     )
     stored = json.dumps([{"path": "x", "remote_name": "world/region\\r.0.0.mca"}])
     assert HistoryEntry.files_from_json(stored)[0].remote_name == "world/region/r.0.0.mca"
-# on Linux/macOS a backslash is an ordinary file name character and stays
-assert UploadFile(path="x", remote_name="odd\\name").remote_name == "odd\\name"
+# where "/" is the separator (Linux, macOS), a backslash is an ordinary character
+with mock.patch.object(models.os, "sep", "/"):
+    assert UploadFile(path="x", remote_name="odd\\name").remote_name == "odd\\name"
 
 
 def _md5(data: bytes) -> str:
@@ -559,18 +560,24 @@ class _FakeItem:
             raise outcome
 
 
+class _FakeTask:
+    def __init__(self, task_id, status="queued", cmd="archive.php"):
+        self.task_dict = {"task_id": task_id, "status": status, "cmd": cmd}
+
+
 class _FakeIASession:
     def __init__(self, item, tasks=None):
         self.item = item
-        self.tasks = tasks  # tasks summary dict, or an exception to raise
+        self.tasks = tasks or []  # the item's catalog tasks, or an exception to raise
 
     def get_item(self, identifier):
         return self.item
 
-    def get_tasks_summary(self, identifier):
+    def get_tasks(self, identifier, params=None):
+        assert params == {"catalog": 1, "history": 0}, params
         if isinstance(self.tasks, Exception):
             raise self.tasks
-        return self.tasks or {"queued": 0, "running": 0, "error": 0, "paused": 0}
+        return self.tasks
 
 
 def run_worker(item, files=None, attempts=3, accepted=None, tasks=None, clock=None,
@@ -581,7 +588,7 @@ def run_worker(item, files=None, attempts=3, accepted=None, tasks=None, clock=No
     )
     log = {"status": {}, "uploaded": {}, "messages": [], "end": None}
     worker.file_status.connect(lambda r, st, d: log["status"].__setitem__(r, (st, d)))
-    worker.file_uploaded.connect(lambda r, m: log["uploaded"].__setitem__(r, m))
+    worker.file_uploaded.connect(lambda r, m, t: log["uploaded"].__setitem__(r, (m, t)))
     worker.status_message.connect(log["messages"].append)
     worker.finished_ok.connect(lambda: log.__setitem__("end", "ok"))
     worker.failed.connect(lambda m: log.__setitem__("end", "failed: " + m))
@@ -603,11 +610,17 @@ item = _FakeItem(files=[
     {"name": "a.bin", "md5": _md5(contents["a.bin"])},
     {"name": "b.bin", "md5": _md5(b"older content")},
 ])
-_w, log = run_worker(item)
+# After S3's 200 the newest pending archive.php task is the file's own one: it is
+# recorded with the md5 of the sent bytes (errored tasks and other commands don't count)
+catalog = [_FakeTask(77), _FakeTask(78, "running"), _FakeTask(80, "error"),
+           _FakeTask(99, cmd="derive.php")]
+_w, log = run_worker(item, tasks=catalog)
 assert log["end"] == "ok", log
 assert log["status"][0] == (workers.FILE_SKIPPED, "identical file already on archive.org")
 assert [c[0] for c in item.calls] == ["b.bin", "c.bin"], item.calls
-assert log["uploaded"] == {1: _md5(contents["b.bin"]), 2: _md5(contents["c.bin"])}, log
+assert log["uploaded"] == {
+    1: (_md5(contents["b.bin"]), 78), 2: (_md5(contents["c.bin"]), 78)
+}, log
 assert all(c[1]["retries"] == 0 for c in item.calls)  # the library never retries itself
 assert [c[1]["queue_derive"] for c in item.calls] == [False, True]
 
@@ -618,36 +631,48 @@ item = _FakeItem(files=[{"name": "world/region/a.bin", "md5": _md5(contents["a.b
 _w, log = run_worker(item, files=[win_file])
 assert log["end"] == "ok" and item.calls == [], (log, item.calls)
 
-# resume after a rate limit: archive.org has not listed the accepted files yet
-# (item not even created) but still has tasks pending -> skip unchanged ones
-accepted = {"a.bin": _md5(contents["a.bin"]), "b.bin": _md5(b"changed since")}
-pending = {"queued": 2, "running": 0, "error": 0, "paused": 0}
+# resume after a rate limit: archive.org has not listed the accepted files yet (item
+# not even created), their own archive.php tasks are still pending -> skip unchanged ones
+accepted = {"a.bin": (_md5(contents["a.bin"]), 101), "b.bin": (_md5(b"changed since"), 102)}
 item = _FakeItem(exists=False)
-_w, log = run_worker(item, accepted=accepted, tasks=pending)
+_w, log = run_worker(item, accepted=accepted, tasks=[_FakeTask(101), _FakeTask(102, "paused")])
 assert log["status"][0] == (
     workers.FILE_SKIPPED,
     "identical file already uploaded, archive.org is still processing it",
 ), log["status"]
 assert [c[0] for c in item.calls] == ["b.bin", "c.bin"], item.calls  # b changed locally
 
-# no pending tasks: an accepted file that is still not listed never arrived -> upload
-item = _FakeItem(files=[{"name": "c.bin", "md5": _md5(contents["c.bin"])}])
-_w, log = run_worker(item, accepted=accepted)
-assert [c[0] for c in item.calls] == ["a.bin", "b.bin"], item.calls
-# tasks cannot be checked: upload rather than wrongly report it as done
+# An old entry must not hide a real difference while unrelated tasks run: the file
+# was replaced on archive.org since (B), or deleted, or its own task errored.
+only_a = [up_files[0]]
+old_entry = {"a.bin": (_md5(contents["a.bin"]), 101)}
+other_tasks = [_FakeTask(205), _FakeTask(206, "running", "derive.php")]
+for remote_files, tasks in [
+    ([{"name": "a.bin", "md5": _md5(b"replacement B")}], other_tasks),
+    ([{"name": "other.bin", "md5": "x"}], other_tasks),
+    ([], [_FakeTask(101, "error")]),
+]:
+    item = _FakeItem(files=remote_files)
+    _w, log = run_worker(item, files=only_a, accepted=old_entry, tasks=tasks)
+    assert [c[0] for c in item.calls] == ["a.bin"], (remote_files, tasks, item.calls)
+    assert log["status"][0] == (workers.FILE_DONE, ""), log["status"]
+
+# tasks cannot be checked: upload rather than wrongly report it as done, and record
+# nothing, since the file's own task is unknown
 item = _FakeItem(exists=False)
 _w, log = run_worker(item, accepted=accepted, tasks=RuntimeError("tasks API down"))
 assert [c[0] for c in item.calls] == ["a.bin", "b.bin", "c.bin"], item.calls
+assert log["end"] == "ok" and log["uploaded"] == {}, log
 
 # storage keeps accepted files per item; removing the history entry drops them
-storage.record_uploaded_file("resume-test", "a.bin", "111")
-storage.record_uploaded_file("resume-test", "a.bin", "222")
-storage.record_uploaded_file("other-item", "a.bin", "333")
-assert storage.uploaded_files("resume-test") == {"a.bin": "222"}
+storage.record_uploaded_file("resume-test", "a.bin", "111", 1)
+storage.record_uploaded_file("resume-test", "a.bin", "222", 5_000_000_000)
+storage.record_uploaded_file("other-item", "a.bin", "333", 3)
+assert storage.uploaded_files("resume-test") == {"a.bin": ("222", 5_000_000_000)}
 storage.upsert_history(HistoryEntry(identifier="resume-test", title="t", status="failed"))
 storage.delete_history("resume-test")
 assert storage.uploaded_files("resume-test") == {}
-assert storage.uploaded_files("other-item") == {"a.bin": "333"}
+assert storage.uploaded_files("other-item") == {"a.bin": ("333", 3)}
 print("UPLOAD RESUME PASSED")
 
 # --- retries (issue #3): attempts include the first; overload pauses grow ---
@@ -655,13 +680,13 @@ one = [up_files[0]]
 clock = _FakeClock()
 item = _FakeItem(outcomes=[_HTTPError(503), _HTTPError(503), ConnectionError("reset")],
                  clock=clock)
-_w, log = run_worker(item, files=one, attempts=4, clock=clock)
+_w, log = run_worker(item, files=one, attempts=4, clock=clock, tasks=[_FakeTask(5)])
 assert log["end"] == "ok", log
 assert [c[2] for c in item.calls] == [0, 30, 90, 100], item.calls  # 30 s, 1 min, then 10 s
 assert any("attempt 2/4 in 30 s" in m for m in log["messages"]), log["messages"]
 assert any("attempt 3/4 in 1 min" in m for m in log["messages"]), log["messages"]
 assert any("attempt 4/4 in 10 s" in m for m in log["messages"]), log["messages"]
-assert log["uploaded"] == {0: _md5(contents["a.bin"])}
+assert log["uploaded"] == {0: (_md5(contents["a.bin"]), 5)}  # sent again: md5 reset
 
 # the pause sequence ends at 10 minutes and repeats; after the last attempt it fails
 clock = _FakeClock()
@@ -678,6 +703,39 @@ clock = _FakeClock()
 item = _FakeItem(outcomes=[_HTTPError(503)], clock=clock)
 _w, log = run_worker(item, files=one, attempts=1, clock=clock)
 assert len(item.calls) == 1 and clock.now == 0 and log["end"].startswith("failed"), log
+
+# the real library with retries=0 turns S3's "503 Slow Down" into exactly one failed
+# request whose exception the worker treats as overload (transport faked: no network)
+import io  # noqa: E402
+
+import requests  # noqa: E402
+from internetarchive.item import Item  # noqa: E402
+from internetarchive.session import ArchiveSession  # noqa: E402
+
+real_session = ArchiveSession(config={"s3": {"access": "a", "secret": "b"}}, config_file=os.devnull)
+real_session.get = lambda *a, **k: (_ for _ in ()).throw(AssertionError("network access"))
+sends = []
+
+
+def _fake_send(prepared, **kwargs):
+    sends.append(prepared.url)
+    response = requests.Response()
+    response.status_code = 503 if len(sends) == 1 else 200
+    response.raw = io.BytesIO(b"")
+    response.url = prepared.url
+    return response
+
+
+real_session.send = _fake_send
+real_item = Item(
+    real_session, "resume-test", item_metadata={"metadata": {"identifier": "resume-test"}}
+)
+clock = _FakeClock()
+_w, log = run_worker(real_item, files=one, attempts=2, clock=clock)
+assert log["end"] == "ok", log
+assert sends == ["https://s3.us.archive.org/resume-test/a.bin"] * 2, sends
+assert clock.now == 30, clock.now  # overload pause, not the 10 s error pause
+assert any("attempt 2/2 in 30 s" in m for m in log["messages"]), log["messages"]
 
 # cancel during an overload pause stops within a second, without another attempt
 clock = _FakeClock()
@@ -716,14 +774,16 @@ class _QuietInhibitor:
 
 
 window._sleep_inhibitor = _QuietInhibitor()
-storage.record_uploaded_file("freeebuild", "freeebuild.zip", "abc")
+storage.record_uploaded_file("freeebuild", "freeebuild.zip", "abc", 11)
 mw.UploadWorker = _NoStartWorker
 window._launch_upload(meta, files)
 mw.UploadWorker = workers.UploadWorker
-assert launched == {"attempts": 6, "accepted": {"freeebuild.zip": "abc"}}, launched
+assert launched == {"attempts": 6, "accepted": {"freeebuild.zip": ("abc", 11)}}, launched
 # S3 accepted a file -> recorded for the next resume
-window._on_upload_file_uploaded(1, "def")
-assert storage.uploaded_files("freeebuild") == {"freeebuild.zip": "abc", "testbuilder.zip": "def"}
+window._on_upload_file_uploaded(1, "def", 12)
+assert storage.uploaded_files("freeebuild") == {
+    "freeebuild.zip": ("abc", 11), "testbuilder.zip": ("def", 12)
+}
 window._upload_canceled()
 assert window._upload_worker is None
 QSettings().remove("upload/attempts_per_file")

@@ -113,12 +113,19 @@ def remote_file_md5s(session: ArchiveSession, identifier: str) -> dict[str, str]
     return {f["name"]: f.get("md5", "") for f in item.files if "name" in f}
 
 
-def has_pending_tasks(session: ArchiveSession, identifier: str) -> bool:
-    """True while archive.org still has queued, running or paused tasks for the
-    item — until they are done, freshly uploaded files may be missing from its
-    file list."""
-    summary = session.get_tasks_summary(identifier)
-    return any(int(summary.get(key) or 0) for key in ("queued", "running", "paused"))
+def pending_upload_task_ids(session: ArchiveSession, identifier: str) -> set[int]:
+    """IDs of the item's queued, running or paused archive.php tasks.
+
+    archive.php adds a file accepted by S3 to the item; until it has run, the
+    file is missing from the item's file list.
+    """
+    tasks = session.get_tasks(identifier, params={"catalog": 1, "history": 0})
+    return {
+        int(t.task_dict["task_id"])
+        for t in tasks
+        if t.task_dict.get("cmd") == "archive.php"
+        and t.task_dict.get("status") in ("queued", "running", "paused")
+    }
 
 
 def file_md5(path: str, chunk_size: int = 1024 * 1024) -> str:

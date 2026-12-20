@@ -59,10 +59,12 @@ Rules that exist because their violation shipped a bug:
 Upload reliability (`UploadWorker`): one `item.upload_file()` per file so each gets progress,
 retries and status. Resume = compare local md5 against the item's existing files and skip matches
 (checksum=False on the lib call; we do it ourselves). archive.org lists accepted files only after
-its tasks ran, which can take hours under load: every S3-accepted file is recorded with the md5 of
-the sent bytes (`uploaded_files` table, via `file_uploaded`), and a recorded file whose md5 still
-matches is skipped only while the item has queued/running/paused tasks — otherwise, or if the
-tasks API fails, it is uploaded again. `UploadFile.remote_name` is normalized to `/` (Windows
+its archive.php task ran, which can take hours under load: every S3-accepted file is recorded
+with the md5 of the sent bytes and its own task — the newest queued/running/paused archive.php task
+right after the 200 (`uploaded_files` table, via `file_uploaded`). A recorded file whose md5 still
+matches is skipped only while exactly that task is pending; other tasks on the item never count,
+so an old entry cannot hide a replaced or deleted file. If the tasks API fails, nothing is
+recorded or skipped on that basis. `UploadFile.remote_name` is normalized to `/` (Windows
 folder uploads). Attempts per file include the first (QSettings `upload/attempts_per_file`,
 default 3); the lib call runs with retries=0 so every PUT is one counted attempt and every pause
 is ours and cancelable: 10 s after errors, 30 s/1/2/5/10 min (last repeats) after 503 Slow Down. Progress and cancellation both live in

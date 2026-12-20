@@ -223,6 +223,9 @@ class Storage:
         ).fetchall()
         return {r["remote_name"]: r["md5"] for r in rows}
 
-    def clear_accepted_files(self, identifier: str) -> None:
-        self._db.execute("DELETE FROM accepted_files WHERE identifier = ?", (identifier,))
+    def clear_accepted_files(self, identifier: str, remote_names: list[str]) -> None:
+        self._db.executemany(
+            "DELETE FROM accepted_files WHERE identifier = ? AND remote_name = ?",
+            [(identifier, name) for name in remote_names],
+        )
         self._db.commit()

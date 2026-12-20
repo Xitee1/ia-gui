@@ -548,6 +548,7 @@ class _FakeItem:
         self.calls = []  # (key, kwargs, clock time)
         self.clock = clock
         self.upload_seconds = upload_seconds  # virtual time one PUT takes
+        self.item_metadata = {}  # the raw Metadata API response (only "error" matters here)
 
     # The file list may change between reads (archive.org lists accepted files
     # late): every read takes the next entry of `listings`, the last one stays.
@@ -724,12 +725,33 @@ _w, log = run_worker(item, files=two, clock=clock, tasks=foreign)
 assert log["end"] == "ok" and [c[0] for c in item.calls] == ["a.bin", "b.bin"], log
 assert clock.now == 0 and log["session"].task_queries == 0
 
-# accepted files are stored per item; finishing or removing the history entry drops them
+# archive.org answers with an error instead of the item: its file list is unknown, not
+# empty -> nothing is sent and the run fails (before, every file was sent again)
+item = _FakeItem(files=[listed_a])
+item.item_metadata = {"error": "item cannot be served", "errcode": 102}
+_w, log = run_worker(item, files=two)
+assert log["end"] == (
+    "failed: archive.org could not list the files of resume-test: item cannot be served"
+), log
+assert item.calls == []
+# "creation pending" (101) and a legitimately empty list are no errors: a stays open,
+# b is uploaded
+for response in ({"error": "creation pending", "errcode": 101}, {"metadata": {}, "files": []}):
+    item = _FakeItem(files=[])
+    item.item_metadata = response
+    _w, log = run_worker(item, files=two, accepted=accepted)
+    assert log["end"] == "unconfirmed 1" and [c[0] for c in item.calls] == ["b.bin"], log
+
+# accepted files are stored per item; finishing clears only the finished files, removing
+# the history entry drops all of the item's records
 storage.record_accepted_file("resume-test", "a.bin", "111")
 storage.record_accepted_file("resume-test", "a.bin", "222")
+storage.record_accepted_file("resume-test", "b.bin", "555")
 storage.record_accepted_file("other-item", "a.bin", "333")
+assert storage.accepted_files("resume-test") == {"a.bin": "222", "b.bin": "555"}
+storage.clear_accepted_files("resume-test", ["b.bin", "never-recorded.bin"])
 assert storage.accepted_files("resume-test") == {"a.bin": "222"}
-storage.clear_accepted_files("resume-test")
+storage.clear_accepted_files("resume-test", ["a.bin"])
 assert storage.accepted_files("resume-test") == {}
 storage.record_accepted_file("resume-test", "a.bin", "444")
 storage.upsert_history(HistoryEntry(identifier="resume-test", title="t", status="failed"))
@@ -853,11 +875,15 @@ assert "Upload incomplete: archive.org does not list" in window.editor.banner._l
 window._view_history_entry(entry)
 assert "files already sent are not sent again" in window.editor.banner._label.text()
 window._exit_viewing(restore=True)
-# a finished upload no longer needs the records
+# a finished upload clears the records of its own files only: a file accepted in an
+# upload with another selection of the same item stays unconfirmed
+storage.record_accepted_file("freeebuild", "other-selection.zip", "123")
 window._launch_upload(meta, files)
-assert launched["accepted"] == {"freeebuild.zip": "abc", "testbuilder.zip": "def"}
+assert launched["accepted"] == {
+    "freeebuild.zip": "abc", "testbuilder.zip": "def", "other-selection.zip": "123"
+}
 window._upload_finished()
-assert storage.accepted_files("freeebuild") == {}
+assert storage.accepted_files("freeebuild") == {"other-selection.zip": "123"}
 mw.UploadWorker = workers.UploadWorker
 QSettings().remove("upload/attempts_per_file")
 print("UPLOAD RETRIES PASSED")

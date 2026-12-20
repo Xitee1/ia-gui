@@ -941,7 +941,10 @@ class MainWindow(QMainWindow):
     def _upload_finished(self) -> None:
         identifier = self._uploading_identifier or ""
         self._storage.set_history_status(identifier, models.STATUS_UPLOADED)
-        self._storage.clear_accepted_files(identifier)
+        # only this upload's files: accepted files of another selection stay unconfirmed
+        self._storage.clear_accepted_files(
+            identifier, [f.remote_name for f in self._upload_files]
+        )
         self._upload_done_common()
         self._refresh_viewing_if(identifier)
         self.statusBar().showMessage(f"Upload complete: archive.org/details/{identifier}", 15000)

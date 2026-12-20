@@ -35,10 +35,14 @@ Python and Qt, so nothing else is required:
 
 ### Arch Linux
 
-The [ia-gui AUR package](https://aur.archlinux.org/packages/ia-gui) will be
-available from the first release that includes the AUR workflow. Install it
-with `paru -S ia-gui` or `yay -S ia-gui`. It uses the system Python and Qt
-and includes the **IA Uploader** application menu entry and icon.
+Choose one AUR package. Both use the system Python and Qt and include the
+**IA Uploader** application menu entry and icon.
+
+- [ia-gui-git](https://aur.archlinux.org/packages/ia-gui-git) builds the latest
+  `main` branch. Install with `paru -S ia-gui-git` or `yay -S ia-gui-git`.
+- [ia-gui](https://aur.archlinux.org/packages/ia-gui) tracks stable releases,
+  starting with the first release that includes the AUR workflow.
+  Install with `paru -S ia-gui` or `yay -S ia-gui`.
 
 ### Building from source
 

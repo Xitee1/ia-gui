@@ -34,6 +34,8 @@ Arch Linux runs never publish. After the other release jobs succeed, a separate 
 only the tested PKGBUILD and .SRCINFO to the AUR. Restrict the `aur` GitHub environment to
 `v*` tags and store a dedicated AUR key as its `AUR_SSH_PRIVATE_KEY` secret. Register the
 public key with the AUR maintainer account. Keep the SSH key out of the build job.
+The separate `ia-gui-git` AUR repository tracks `main` at build time. Update its
+recipe directly when packaging requirements change. Release jobs publish only `ia-gui`.
 
 ## Architecture
 

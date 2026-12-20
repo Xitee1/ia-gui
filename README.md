@@ -11,7 +11,13 @@ because the web uploader is not very reliable, especially for large uploads.
 - Three-pane layout: upload history, upload editor, and a library of templates and drafts
 - Drag & drop files or folders into the upload form
 - Per-file upload progress, automatic retries, and resume of failed uploads
-  (files already present on the item are skipped by checksum)
+  (files already present on the item are skipped by checksum; files archive.org accepted
+  before an interruption are not sent again — if archive.org does not list them yet, the
+  upload checks once more after a short wait and otherwise stays open to retry later)
+- **File → Upload attempts** sets the maximum attempts per file from the next upload.
+  The default of 3 allows up to 2 retries. Set 1 to disable retries.
+  The first attempt for each file starts immediately. The retry delay starts at
+  30 seconds and doubles with each retry, up to 10 minutes. You can cancel while waiting.
 - Templates: reusable pre-filled forms — apply one, tweak it, save it back or save as new
 - Drafts: work-in-progress uploads including the selected files
 - Upload history combining uploads made by the app with items fetched from your

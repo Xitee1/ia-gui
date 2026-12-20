@@ -106,10 +106,22 @@ def fetch_item_details(
 
 
 def remote_file_md5s(session: ArchiveSession, identifier: str) -> dict[str, str]:
-    """Map of remote file name -> md5 for an existing item (empty if new)."""
+    """Map of remote file name -> md5 for an existing item (empty if new).
+
+    Raises if archive.org answers with an error instead of the item (the
+    Metadata API's {"error": ...}): its file list is unknown, not empty. The
+    one exception is errcode 101, "creation pending": a new item whose first
+    upload is still being processed has no files listed yet.
+    """
     item = session.get_item(identifier)
     if not item.exists:
         return {}
+    response = getattr(item, "item_metadata", None) or {}
+    error = response.get("error")
+    if error and str(response.get("errcode")) == "101":
+        return {}
+    if error:
+        raise RuntimeError(f"archive.org could not list the files of {identifier}: {error}")
     return {f["name"]: f.get("md5", "") for f in item.files if "name" in f}
 
 

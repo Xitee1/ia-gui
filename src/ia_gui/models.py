@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -117,6 +118,12 @@ class UploadFile:
     remote: bool = False
     mtime: float = 0.0  # only meaningful for remote files; local mtime is read live
 
+    def __post_init__(self) -> None:
+        # archive.org keys always use "/". On Windows, folder uploads produce
+        # "dir/sub\\file" (and older drafts/history stored such names); the
+        # library uploads them as "dir/sub/file", so compare and store that form.
+        self.remote_name = self.remote_name.replace(os.sep, "/")
+
     @classmethod
     def from_path(cls, path: str, remote_name: str | None = None) -> UploadFile:
         p = Path(path)
@@ -154,6 +161,7 @@ STATUS_UPLOADING = "uploading"
 STATUS_UPLOADED = "uploaded"
 STATUS_FAILED = "failed"
 STATUS_CANCELED = "canceled"
+STATUS_UNCONFIRMED = "unconfirmed"  # every file sent, some not listed by archive.org yet
 
 
 @dataclass

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import time
 from collections.abc import Callable
@@ -48,12 +49,14 @@ class _ProgressFile:
         self._cancel_check = cancel_check
         self._sent = 0
         self._last_emit = 0.0  # monotonic; 0 = report on the first read
+        self._md5 = hashlib.md5()  # of the bytes actually sent
 
     def read(self, size: int = -1) -> bytes:
         if self._cancel_check():
             raise UploadCanceled
         chunk = self._fh.read(size)
         self._sent += len(chunk)
+        self._md5.update(chunk)
         now = time.monotonic()
         if not chunk or now - self._last_emit >= self._EMIT_INTERVAL:
             self._last_emit = now
@@ -64,7 +67,11 @@ class _ProgressFile:
         if offset == 0 and whence == os.SEEK_SET:
             self._sent = 0
             self._last_emit = 0.0
+            self._md5 = hashlib.md5()
         return self._fh.seek(offset, whence)
+
+    def md5(self) -> str:
+        return self._md5.hexdigest()
 
     def tell(self) -> int:
         return self._fh.tell()
@@ -94,35 +101,66 @@ FILE_UPLOADING = "uploading"
 FILE_DONE = "done"
 FILE_SKIPPED = "skipped"
 FILE_FAILED = "failed"
+FILE_UNCONFIRMED = "unconfirmed"  # accepted in an earlier run, not listed on archive.org yet
+
+
+DEFAULT_ATTEMPTS_PER_FILE = 3
+INITIAL_RETRY_SECONDS = 30
+MAX_RETRY_SECONDS = 10 * 60
+# how long a resume waits at most before it reads the item's file list again
+CONFIRM_WAIT_SECONDS = 60
+
+
+def retry_delay(attempt: int) -> int:
+    """Seconds to wait after a failed attempt, numbered from one for each file."""
+    return min(INITIAL_RETRY_SECONDS * 2 ** (attempt - 1), MAX_RETRY_SECONDS)
+
+
+def _wait_label(seconds: int) -> str:
+    return f"{seconds // 60} min" if seconds >= 60 else f"{seconds} s"
 
 
 class UploadWorker(QThread):
     """Upload files to one item, with per-file progress, retries and resume.
 
-    Resume works by comparing local md5 checksums with files already on the
-    item: matching files are skipped, so re-running a failed upload continues
-    where it stopped.
+    Resume compares target name and local md5 with the item's file list:
+    matching files are skipped, so re-running a failed upload continues where
+    it stopped. archive.org lists an accepted file only after processing it,
+    which can take hours under load. Files S3 accepted in an interrupted run
+    (`accepted`: remote name -> md5 of the sent bytes) are therefore not sent
+    again while unchanged: after the other files, the file list is read once
+    more (at most CONFIRM_WAIT_SECONDS after the first read). Files it still
+    lacks stay open and the run ends with `unconfirmed` instead of
+    `finished_ok`.
     """
-
-    ATTEMPTS_PER_FILE = 3
-    RETRY_WAIT_SECONDS = 10
 
     status_message = Signal(str)
     # byte counts are `object`: Qt's signal int is 32-bit and files exceed 2 GiB
     file_progress = Signal(int, object, object)  # row, bytes sent, bytes total
     file_status = Signal(int, str, str)  # row, FILE_* constant, detail
+    file_accepted = Signal(int, str)  # row, md5 of the sent bytes (S3 answered 200)
     finished_ok = Signal()
+    unconfirmed = Signal(int)  # number of files archive.org has not listed yet
     failed = Signal(str)
     canceled = Signal()
 
     def __init__(
-        self, session, identifier: str, metadata: dict, files: list[UploadFile], parent=None
+        self,
+        session,
+        identifier: str,
+        metadata: dict,
+        files: list[UploadFile],
+        attempts: int = DEFAULT_ATTEMPTS_PER_FILE,
+        accepted: dict[str, str] | None = None,
+        parent=None,
     ):
         super().__init__(parent)
         self._session = session
         self._identifier = identifier
         self._metadata = metadata
         self._files = files
+        self._attempts = max(1, attempts)
+        self._accepted = accepted or {}
         self._cancel = False
 
     def cancel(self) -> None:
@@ -144,43 +182,67 @@ class UploadWorker(QThread):
         if item.exists:
             self.status_message.emit("Item exists — checking which files are already uploaded…")
             remote_md5s = ia_client.remote_file_md5s(self._session, self._identifier)
+        confirm_deadline = time.monotonic() + CONFIRM_WAIT_SECONDS
 
-        needs_upload: list[bool] = []
+        upload_rows: list[int] = []
+        unconfirmed: dict[int, str] = {}  # row -> local md5
         for row, f in enumerate(self._files):
             if self._cancel:
                 raise UploadCanceled
             remote = remote_md5s.get(f.remote_name)
-            if remote:
+            accepted = self._accepted.get(f.remote_name)
+            if remote or accepted:
                 self.file_status.emit(row, FILE_HASHING, "comparing checksums")
-                if ia_client.file_md5(f.path) == remote:
-                    needs_upload.append(False)
+                local = ia_client.file_md5(f.path)
+                if local == remote:
                     self.file_status.emit(row, FILE_SKIPPED, "already on archive.org")
                     continue
-            needs_upload.append(True)
-
-        upload_rows = [row for row, needed in enumerate(needs_upload) if needed]
-        if not upload_rows:
-            self.status_message.emit("All files were already uploaded.")
-            self.finished_ok.emit()
-            return
-        last_row = upload_rows[-1]
+                if local == accepted:
+                    unconfirmed[row] = local
+                    self.file_status.emit(
+                        row, FILE_UNCONFIRMED, "accepted earlier, checking again shortly"
+                    )
+                    continue
+            upload_rows.append(row)
 
         for row in upload_rows:
             f = self._files[row]
-            self._upload_one(item, row, f, queue_derive=(row == last_row))
+            self._upload_one(item, row, f, queue_derive=(row == upload_rows[-1]))
 
+        if unconfirmed:
+            self.status_message.emit(
+                f"Waiting for archive.org to list {len(unconfirmed)} file(s) accepted earlier…"
+            )
+            self._pause(confirm_deadline - time.monotonic())
+            remote_md5s = ia_client.remote_file_md5s(self._session, self._identifier)
+            for row, local in list(unconfirmed.items()):
+                if remote_md5s.get(self._files[row].remote_name) == local:
+                    del unconfirmed[row]
+                    self.file_status.emit(row, FILE_SKIPPED, "already on archive.org")
+                else:
+                    self.file_status.emit(
+                        row,
+                        FILE_UNCONFIRMED,
+                        "accepted earlier, not listed on archive.org yet — retry later to check",
+                    )
+            if unconfirmed:
+                self.unconfirmed.emit(len(unconfirmed))
+                return
+
+        if not upload_rows:
+            self.status_message.emit("All files were already uploaded.")
         self.finished_ok.emit()
 
     def _upload_one(self, item, row: int, f: UploadFile, queue_derive: bool) -> None:
         total = os.path.getsize(f.path)
         last_error = ""
-        for attempt in range(1, self.ATTEMPTS_PER_FILE + 1):
+        for attempt in range(1, self._attempts + 1):
             if self._cancel:
                 raise UploadCanceled
             self.file_status.emit(
                 row,
                 FILE_UPLOADING,
-                f"attempt {attempt}/{self.ATTEMPTS_PER_FILE}" if attempt > 1 else "",
+                f"attempt {attempt}/{self._attempts}" if attempt > 1 else "",
             )
             body = _ProgressFile(
                 f.path,
@@ -188,6 +250,8 @@ class UploadWorker(QThread):
                 cancel_check=lambda: self._cancel,
             )
             try:
+                # retries=0: the library would otherwise repeat 503s itself,
+                # with uncancelable sleeps that the attempt count doesn't show
                 item.upload_file(
                     body,
                     key=f.remote_name,
@@ -195,9 +259,9 @@ class UploadWorker(QThread):
                     queue_derive=queue_derive,
                     verbose=False,
                     checksum=False,
-                    retries=2,
-                    retries_sleep=30,
+                    retries=0,
                 )
+                self.file_accepted.emit(row, body.md5())
                 self.file_progress.emit(row, total, total)
                 self.file_status.emit(row, FILE_DONE, "")
                 return
@@ -205,16 +269,23 @@ class UploadWorker(QThread):
                 raise
             except Exception as exc:  # noqa: BLE001 - retried, then surfaced
                 last_error = str(exc)
-                if attempt < self.ATTEMPTS_PER_FILE:
-                    self.status_message.emit(
-                        f"{f.remote_name}: {last_error} — retrying in {self.RETRY_WAIT_SECONDS}s"
-                    )
-                    for _ in range(self.RETRY_WAIT_SECONDS):
-                        if self._cancel:
-                            raise UploadCanceled from exc
-                        time.sleep(1)
             finally:
                 body.close()
+            if attempt == self._attempts:
+                break
+            wait = retry_delay(attempt)
+            self.status_message.emit(
+                f"{f.remote_name}: {last_error} — attempt {attempt + 1}/{self._attempts}"
+                f" in {_wait_label(wait)}"
+            )
+            self._pause(wait)
 
         self.file_status.emit(row, FILE_FAILED, last_error)
         raise RuntimeError(f"{f.remote_name}: {last_error}")
+
+    def _pause(self, seconds: int) -> None:
+        deadline = time.monotonic() + seconds
+        while (left := deadline - time.monotonic()) > 0:
+            if self._cancel:
+                raise UploadCanceled
+            time.sleep(min(1.0, left))

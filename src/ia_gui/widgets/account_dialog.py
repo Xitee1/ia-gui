@@ -1,4 +1,4 @@
-"""Account sign-in dialog (wraps `ia configure`)."""
+"""Account sign-in dialog."""
 
 from __future__ import annotations
 
@@ -11,19 +11,15 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from ia_gui import ia_client
-from ia_gui.workers import FnWorker
-
 
 class AccountDialog(QDialog):
-    """Sign in to archive.org. Credentials go straight to the internetarchive
-    library, which stores only the derived S3 keys and cookies in its ia.ini."""
+    """Sign in to archive.org and store the derived keys and cookies in ia.ini."""
 
-    def __init__(self, current_email: str | None, parent=None):
+    def __init__(self, current_email: str | None, parent=None, *, sign_in):
         super().__init__(parent)
+        self._submit = sign_in
         self.setWindowTitle("archive.org account")
         self.setMinimumWidth(380)
-        self._worker: FnWorker | None = None
 
         layout = QVBoxLayout(self)
         status = (
@@ -72,10 +68,7 @@ class AccountDialog(QDialog):
             return
         self._buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(False)
         self._status.setText("Signing in…")
-        self._worker = FnWorker(lambda: ia_client.configure(email, password), parent=self)
-        self._worker.result.connect(self._signed_in)
-        self._worker.error.connect(self._sign_in_failed)
-        self._worker.start()
+        self._submit(email, password, self._signed_in, self._sign_in_failed)
 
     def _signed_in(self, config_path: object) -> None:
         self._status.setText(f"Signed in. Config written to {config_path}.")

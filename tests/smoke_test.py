@@ -907,6 +907,120 @@ mw.UploadWorker = workers.UploadWorker
 QSettings().remove("upload/attempts_per_file")
 print("UPLOAD RETRIES PASSED")
 
+# --- proxy routing (issue #1): real library through a fake transport ---
+from ia_gui.proxy import Proxy  # noqa: E402
+from ia_gui.widgets.proxy_dialog import ProxyDialog, saved_proxy  # noqa: E402
+
+assert Proxy().url("") is None
+assert Proxy("http", "proxy.example", 8080).url("") == "http://proxy.example:8080"
+assert Proxy("https", "::1", 443).url("") == "https://[::1]:443"
+proxy_calls = []
+proxy_secret = "a/b:@?#"
+proxy_url = "socks5h://user%40test:a%2Fb%3A%40%3F%23@proxy.example:1080"
+
+
+def _proxy_send(adapter, request, **kwargs):
+    assert kwargs["proxies"] == {"http": proxy_url, "https": proxy_url}
+    assert "Proxy-Authorization" not in request.headers
+    proxy_calls.append(request.method)
+    if "xauthn" in request.url:
+        payload = {
+            "success": True,
+            "values": {
+                "s3": {"access": "a", "secret": "b"},
+                "cookies": {"logged-in-user": "example", "logged-in-sig": "test"},
+                "screenname": "example",
+            },
+        }
+    elif "scrape" in request.url:
+        payload = {"total": 1, "items": [{"identifier": "proxy-test"}]}
+    else:
+        payload = {}
+    response = requests.Response()
+    response.status_code = 200
+    response.request = request
+    response.url = request.url
+    response.raw = io.BytesIO(json.dumps(payload).encode())
+    return response
+
+
+with (
+    mock.patch("ia_gui.proxy._password_store") as store,
+    mock.patch.dict(os.environ, {"HTTPS_PROXY": "http://wrong.invalid", "NO_PROXY": "*"}),
+    mock.patch.object(requests.adapters.HTTPAdapter, "send", _proxy_send),
+    mock.patch.object(iac, "write_config_file") as write_config,
+    mock.patch.object(
+        iac.ia,
+        "get_session",
+        side_effect=lambda: ArchiveSession(
+            config={"s3": {"access": "a", "secret": "b"}}, config_file=os.devnull
+        ),
+    ),
+):
+    QSettings().remove("proxy")
+    dialog = ProxyDialog()
+    dialog._type.setCurrentText("SOCKS5")
+    dialog._host.setText("http://proxy.example:1080")
+    dialog._save()
+    assert not dialog.result() and saved_proxy() == Proxy()
+    dialog._host.setText("proxy.example")
+    dialog._port.setValue(1080)
+    dialog._username.setText("user@test")
+    dialog._password.setText(proxy_secret)
+    dialog._save()
+    assert dialog.result()
+    proxy = saved_proxy()
+    assert "password" not in QSettings().value("proxy")
+    assert proxy_secret not in repr(QSettings().value("proxy"))
+    store.return_value.set_password.assert_called_once_with(
+        proxy.service, "user@test", proxy_secret
+    )
+    store.return_value.get_password.return_value = proxy_secret
+    dialog = ProxyDialog()
+    assert dialog._password.text() == proxy_secret
+    dialog._host.setText("other.example")
+    assert not dialog._password.text()
+    dialog.reject()
+    assert saved_proxy() == proxy
+
+    window._load_session()
+    assert not window._session.trust_env
+    assert window._proxy_url == proxy_url
+    iac.configure("user@example.org", "test", window._proxy_url)
+    assert write_config.call_count == 1 and proxy_secret not in repr(write_config.call_args)
+    results = iac.next_uploads_page(iac.account_uploads(window._session, "user@example.org"))
+    assert results[0].identifier == "proxy-test"
+    assert iac.identifier_available(window._session, "proxy-test")
+    worker = workers.UploadWorker(window._session, "proxy-test", {}, one, attempts=1)
+    worker._run()
+    assert proxy_calls[1] in ("GET", "POST")  # search method depends on the library version
+    assert proxy_calls == ["POST", mock.ANY, "GET", "GET", "PUT"], proxy_calls
+    assert os.environ["HTTPS_PROXY"] == "http://wrong.invalid"
+
+    with mock.patch.object(
+        requests.adapters.HTTPAdapter, "send", side_effect=requests.exceptions.ProxyError(proxy_url)
+    ) as refused:
+        errors = []
+        worker.failed.connect(errors.append)
+        worker.run()
+        assert refused.call_count == 1 and "Proxy settings" in errors[0]
+        assert proxy_secret not in errors[0] and proxy_url not in errors[0]
+
+    # A missing or locked keyring must never silently select the system route.
+    store.return_value.get_password.return_value = None
+    window._load_session()
+    assert window._session is None
+    store.return_value.get_password.side_effect = RuntimeError("locked")
+    window._load_session()
+    assert window._session is None
+    dialog = ProxyDialog()
+    dialog._type.setCurrentText("System default")
+    dialog._save()
+    window._load_session()
+    assert window._session.trust_env and not window._session.proxies
+    QSettings().remove("proxy")
+print("PROXY SETTINGS PASSED")
+
 print("ALL SMOKE TESTS PASSED")
 
 # proper shutdown path

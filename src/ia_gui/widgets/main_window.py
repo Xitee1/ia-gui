@@ -33,6 +33,7 @@ from ia_gui.widgets.common import make_secondary, themed_icon
 from ia_gui.widgets.editor_panel import EditorPanel
 from ia_gui.widgets.history_panel import HistoryPanel
 from ia_gui.widgets.library_panel import LibraryPanel
+from ia_gui.widgets.proxy_dialog import ProxyDialog, saved_proxy
 from ia_gui.workers import FnWorker, UploadWorker
 
 
@@ -230,6 +231,9 @@ class MainWindow(QMainWindow):
         account_action = QAction("&Account…", self)
         account_action.triggered.connect(self._open_account_dialog)
         file_menu.addAction(account_action)
+        proxy_action = QAction("&Proxy settings…", self)
+        proxy_action.triggered.connect(self._edit_proxy)
+        file_menu.addAction(proxy_action)
         attempts_action = QAction("Upload &attempts…", self)
         attempts_action.triggered.connect(self._edit_upload_attempts)
         file_menu.addAction(attempts_action)
@@ -276,11 +280,37 @@ class MainWindow(QMainWindow):
         )
         help_menu.addAction(about_action)
 
+    def _edit_proxy(self) -> None:
+        if self._upload_worker is not None:
+            self.statusBar().showMessage("Wait for the upload to finish or cancel it first.", 8000)
+            return
+        dialog = ProxyDialog(self)
+        accepted = dialog.exec()
+        dialog.deleteLater()
+        if not accepted:
+            return
+        self.statusBar().clearMessage()
+        self._load_session()
+        if self._session is not None and ia_client.is_configured(self._session):
+            self._refresh_ia_history()
+
     def _load_session(self) -> None:
+        # A paginated search holds its original session across pages.
+        self._uploads_iter = None
+        self.history.set_more_available(False)
+        self.history.set_refreshing(False)
+        self._session = None
+        self._proxy_url = None
         try:
-            self._session = ia_client.load_session()
+            proxy = saved_proxy()
+            self._proxy_url = proxy.url(proxy.password())
+        except ValueError as exc:
+            self._account_label.setText("Offline — File → Proxy settings…")
+            self.statusBar().showMessage(str(exc))
+            return
+        try:
+            self._session = ia_client.load_session(self._proxy_url)
         except Exception as exc:  # noqa: BLE001 - config file may be broken
-            self._session = None
             self.statusBar().showMessage(f"Could not load archive.org session: {exc}", 10000)
         email = ia_client.account_email(self._session) if self._session else None
         if email and ia_client.is_configured(self._session):
@@ -291,9 +321,22 @@ class MainWindow(QMainWindow):
             self._account_label.setText("Not signed in — File → Account…")
 
     def _open_account_dialog(self) -> None:
-        email = ia_client.account_email(self._session) if self._session else None
-        dialog = AccountDialog(email, self)
-        if dialog.exec():
+        if self._session is None:
+            self._load_session()
+            if self._session is None:
+                return
+        proxy_url = self._proxy_url
+
+        def sign_in(email, password, done, failed):
+            worker = self._spawn(
+                lambda: ia_client.configure(email, password, proxy_url), done, failed
+            )
+            worker.finished.connect(worker.deleteLater)  # release the login credentials
+
+        dialog = AccountDialog(ia_client.account_email(self._session), self, sign_in=sign_in)
+        accepted = dialog.exec()
+        dialog.deleteLater()
+        if accepted:
             self._load_session()
             self._refresh_ia_history()
 
@@ -330,6 +373,8 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("Fetching your uploads from archive.org…")
 
         def done(entries: object, replace: bool = replace) -> None:
+            if uploads is not self._uploads_iter:
+                return
             self.history.set_refreshing(False)
             page: list[HistoryEntry] = list(entries)  # type: ignore[arg-type]
             self._ia_entries = page if replace else self._ia_entries + page
@@ -339,11 +384,12 @@ class MainWindow(QMainWindow):
                 f"Loaded {len(self._ia_entries)} items from your account", 6000
             )
 
-        self._spawn(lambda: ia_client.next_uploads_page(uploads), done, self._ia_history_failed)
+        def failed(message: str) -> None:
+            if uploads is self._uploads_iter:
+                self.history.set_refreshing(False)
+                self.statusBar().showMessage(f"Could not fetch account history: {message}", 10000)
 
-    def _ia_history_failed(self, message: str) -> None:
-        self.history.set_refreshing(False)
-        self.statusBar().showMessage(f"Could not fetch account history: {message}", 10000)
+        self._spawn(lambda: ia_client.next_uploads_page(uploads), done, failed)
 
     def _remove_history_entry(self, entry: HistoryEntry) -> None:
         self._storage.delete_history(entry.identifier)
@@ -776,6 +822,10 @@ class MainWindow(QMainWindow):
         )
 
     def _launch_upload(self, meta: ItemMetadata, files: list[UploadFile]) -> None:
+        if self._session is None:
+            self._load_session()
+            if self._session is None:
+                return
         if self._upload_worker is not None:
             self.statusBar().showMessage(
                 "An upload is already running — cancel it or wait for it to finish.", 8000

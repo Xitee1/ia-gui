@@ -49,7 +49,7 @@ Qt-free core vs. Qt shell:
 
 - `models.py` (dataclasses: ItemMetadata, UploadFile, Template, Draft, HistoryEntry),
   `storage.py` (SQLite in ~/.local/share/ia-gui: templates, drafts, local upload history),
-  `ia_client.py` (internetarchive-v5 wrapper), `textutil.py` — none of these import Qt.
+  `ia_client.py` (internetarchive-v5 wrapper), `proxy.py`, `textutil.py` — none of these import Qt.
 - `workers.py` bridges: `FnWorker` (generic call → result/error signals) and `UploadWorker`
   (QThread). All UI in `widgets/`, orchestrated by `MainWindow`; panels talk to it only via
   signals and know nothing of each other.
@@ -74,6 +74,11 @@ Rules that exist because their violation shipped a bug:
 - **Qt signal `int` is 32-bit**: byte counts cross 2 GiB, so they travel as `object` in signal
   signatures (`UploadWorker.file_progress`) — with a plain `int` parameter PySide prints a bare
   `OverflowError` per emit and silently drops the signal.
+
+Manual proxies belong to the app's sessions. Apply the same route to sign-in and
+`ArchiveSession`, including prepared S3 PUTs. Never change process environment variables
+or fall back to a direct connection. QSettings holds only the non-secret `Proxy` fields.
+Keep proxy passwords in the native password store and mock it in tests.
 
 Upload reliability (`UploadWorker`): one `item.upload_file()` per file so each gets progress,
 retries and status. Resume = compare local md5 against the item's existing files and skip matches

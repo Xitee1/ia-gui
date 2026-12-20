@@ -8,14 +8,26 @@ from pathlib import Path
 from urllib.parse import unquote
 
 import internetarchive as ia
+import requests
+from internetarchive.config import write_config_file
 from internetarchive.session import ArchiveSession
 
 from ia_gui.models import HistoryEntry, ItemMetadata, UploadFile
 
 
-def load_session() -> ArchiveSession:
+def _apply_proxy(session: requests.Session, proxy_url: str | None) -> None:
+    if proxy_url:
+        # Cover both ordinary requests and the prepared PUTs sent via Session.send.
+        # Environment proxies and NO_PROXY must not override a manual choice.
+        session.trust_env = False
+        session.proxies = {"http": proxy_url, "https": proxy_url}
+
+
+def load_session(proxy_url: str | None = None) -> ArchiveSession:
     """Session from the user's ia.ini; anonymous if not configured."""
-    return ia.get_session()
+    session = ia.get_session()
+    _apply_proxy(session, proxy_url)
+    return session
 
 
 def is_configured(session: ArchiveSession) -> bool:
@@ -30,9 +42,34 @@ def account_email(session: ArchiveSession) -> str | None:
     return unquote(cookie) if cookie else None
 
 
-def configure(email: str, password: str) -> str:
+def configure(email: str, password: str, proxy_url: str | None = None) -> str:
     """Log in and write the ia.ini config file; returns its path."""
-    return ia.configure(email, password)
+    if not proxy_url:
+        return ia.configure(email, password)
+
+    # ia.configure uses a standalone requests.post with no session parameter.
+    # Keep login separate from the previous account's cookies and API keys.
+    with requests.Session() as login:
+        _apply_proxy(login, proxy_url)
+        response = login.post(
+            "https://archive.org/services/xauthn/",
+            params={"op": "login"},
+            data={"email": email, "password": password},
+            timeout=10,
+            allow_redirects=False,
+        )
+        response.raise_for_status()
+        result = response.json()
+    if not result.get("success"):
+        raise ValueError("Check your email and password.")
+    values = result["values"]
+    return write_config_file(
+        {
+            "s3": {key: values["s3"][key] for key in ("access", "secret")},
+            "cookies": {key: values["cookies"][key] for key in ("logged-in-user", "logged-in-sig")},
+            "general": {"screenname": values["screenname"]},
+        }
+    )
 
 
 def identifier_available(session: ArchiveSession, identifier: str) -> bool:

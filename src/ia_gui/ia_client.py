@@ -113,21 +113,6 @@ def remote_file_md5s(session: ArchiveSession, identifier: str) -> dict[str, str]
     return {f["name"]: f.get("md5", "") for f in item.files if "name" in f}
 
 
-def pending_upload_task_ids(session: ArchiveSession, identifier: str) -> set[int]:
-    """IDs of the item's queued, running or paused archive.php tasks.
-
-    archive.php adds a file accepted by S3 to the item; until it has run, the
-    file is missing from the item's file list.
-    """
-    tasks = session.get_tasks(identifier, params={"catalog": 1, "history": 0})
-    return {
-        int(t.task_dict["task_id"])
-        for t in tasks
-        if t.task_dict.get("cmd") == "archive.php"
-        and t.task_dict.get("status") in ("queued", "running", "paused")
-    }
-
-
 def file_md5(path: str, chunk_size: int = 1024 * 1024) -> str:
     digest = hashlib.md5()
     with Path(path).open("rb") as fh:

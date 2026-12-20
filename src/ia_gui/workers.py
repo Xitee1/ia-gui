@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import os
 import time
 from collections.abc import Callable
@@ -49,14 +48,12 @@ class _ProgressFile:
         self._cancel_check = cancel_check
         self._sent = 0
         self._last_emit = 0.0  # monotonic; 0 = report on the first read
-        self._md5 = hashlib.md5()  # of the bytes actually sent
 
     def read(self, size: int = -1) -> bytes:
         if self._cancel_check():
             raise UploadCanceled
         chunk = self._fh.read(size)
         self._sent += len(chunk)
-        self._md5.update(chunk)
         now = time.monotonic()
         if not chunk or now - self._last_emit >= self._EMIT_INTERVAL:
             self._last_emit = now
@@ -67,11 +64,7 @@ class _ProgressFile:
         if offset == 0 and whence == os.SEEK_SET:
             self._sent = 0
             self._last_emit = 0.0
-            self._md5 = hashlib.md5()
         return self._fh.seek(offset, whence)
-
-    def md5(self) -> str:
-        return self._md5.hexdigest()
 
     def tell(self) -> int:
         return self._fh.tell()
@@ -121,20 +114,17 @@ def _wait_label(seconds: int) -> str:
 class UploadWorker(QThread):
     """Upload files to one item, with per-file progress, retries and resume.
 
-    Resume compares local md5 checksums with the item's file list and with
-    `accepted` — files archive.org's S3 took in earlier runs, which stay
-    missing from the file list until their archive.php task has run. An
-    accepted file counts only while that task is still pending; afterwards
-    the file list alone decides. Matching files are skipped, so re-running a
-    failed upload continues where it stopped.
+    Resume compares target name and local md5 with the item's file list:
+    matching files are skipped, so re-running a failed upload continues where
+    it stopped. archive.org lists an accepted file only after processing it,
+    which can take hours under load; until then the file is uploaded again —
+    nothing ties an upload to its processing task, and a skip needs proof.
     """
 
     status_message = Signal(str)
     # byte counts are `object`: Qt's signal int is 32-bit and files exceed 2 GiB
     file_progress = Signal(int, object, object)  # row, bytes sent, bytes total
     file_status = Signal(int, str, str)  # row, FILE_* constant, detail
-    # row, md5 of the sent bytes, archive.php task id (`object`: may exceed 32 bit)
-    file_uploaded = Signal(int, str, object)
     finished_ok = Signal()
     failed = Signal(str)
     canceled = Signal()
@@ -146,7 +136,6 @@ class UploadWorker(QThread):
         metadata: dict,
         files: list[UploadFile],
         attempts: int = DEFAULT_ATTEMPTS_PER_FILE,
-        accepted: dict[str, tuple[str, int]] | None = None,
         parent=None,
     ):
         super().__init__(parent)
@@ -155,7 +144,6 @@ class UploadWorker(QThread):
         self._metadata = metadata
         self._files = files
         self._attempts = max(1, attempts)
-        self._accepted = accepted or {}
         self._cancel = False
 
     def cancel(self) -> None:
@@ -175,37 +163,20 @@ class UploadWorker(QThread):
 
         remote_md5s: dict[str, str] = {}
         if item.exists:
+            self.status_message.emit("Item exists — checking which files are already uploaded…")
             remote_md5s = ia_client.remote_file_md5s(self._session, self._identifier)
-        if remote_md5s or self._accepted:
-            self.status_message.emit("Checking which files are already uploaded…")
 
-        pending_tasks: set[int] | None = None  # asked once, only if needed
         needs_upload: list[bool] = []
         for row, f in enumerate(self._files):
             if self._cancel:
                 raise UploadCanceled
             remote = remote_md5s.get(f.remote_name)
-            accepted_md5, task_id = self._accepted.get(f.remote_name, ("", 0))
-            if remote or accepted_md5:
+            if remote:
                 self.file_status.emit(row, FILE_HASHING, "comparing checksums")
-                local = ia_client.file_md5(f.path)
-                if local == remote:
+                if ia_client.file_md5(f.path) == remote:
                     needs_upload.append(False)
-                    self.file_status.emit(
-                        row, FILE_SKIPPED, "identical file already on archive.org"
-                    )
+                    self.file_status.emit(row, FILE_SKIPPED, "already on archive.org")
                     continue
-                if local == accepted_md5:
-                    if pending_tasks is None:
-                        pending_tasks = self._pending_upload_tasks()
-                    if task_id in pending_tasks:
-                        needs_upload.append(False)
-                        self.file_status.emit(
-                            row,
-                            FILE_SKIPPED,
-                            "identical file already uploaded, archive.org is still processing it",
-                        )
-                        continue
             needs_upload.append(True)
 
         upload_rows = [row for row, needed in enumerate(needs_upload) if needed]
@@ -220,14 +191,6 @@ class UploadWorker(QThread):
             self._upload_one(item, row, f, queue_derive=(row == last_row))
 
         self.finished_ok.emit()
-
-    def _pending_upload_tasks(self) -> set[int]:
-        """If this cannot be checked, accepted files count as missing:
-        uploading twice is safe, skipping a file that never arrived is not."""
-        try:
-            return ia_client.pending_upload_task_ids(self._session, self._identifier)
-        except Exception:  # noqa: BLE001 - fall back to uploading
-            return set()
 
     def _upload_one(self, item, row: int, f: UploadFile, queue_derive: bool) -> None:
         total = os.path.getsize(f.path)
@@ -259,12 +222,6 @@ class UploadWorker(QThread):
                     checksum=False,
                     retries=0,
                 )
-                md5 = body.md5()
-                # S3 queued an archive.php task for this file: the newest pending
-                # one. Without it, a resume relies on the file list only.
-                own_task = max(self._pending_upload_tasks(), default=None)
-                if own_task is not None:
-                    self.file_uploaded.emit(row, md5, own_task)
                 self.file_progress.emit(row, total, total)
                 self.file_status.emit(row, FILE_DONE, "")
                 return

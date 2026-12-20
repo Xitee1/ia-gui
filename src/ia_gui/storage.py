@@ -34,16 +34,6 @@ CREATE TABLE IF NOT EXISTS history (
     meta_json TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL
 );
--- files archive.org's S3 accepted (HTTP 200): md5 of the sent bytes and the
--- archive.php task that adds the file to the item, which can take hours
-CREATE TABLE IF NOT EXISTS uploaded_files (
-    identifier TEXT NOT NULL,
-    remote_name TEXT NOT NULL,
-    md5 TEXT NOT NULL,
-    task_id INTEGER NOT NULL,
-    uploaded_at TEXT NOT NULL,
-    PRIMARY KEY (identifier, remote_name)
-);
 """
 
 
@@ -205,30 +195,4 @@ class Storage:
 
     def delete_history(self, identifier: str) -> None:
         self._db.execute("DELETE FROM history WHERE identifier = ?", (identifier,))
-        self._db.execute("DELETE FROM uploaded_files WHERE identifier = ?", (identifier,))
         self._db.commit()
-
-    # ---------------- uploaded files ----------------
-
-    def record_uploaded_file(
-        self, identifier: str, remote_name: str, md5: str, task_id: int
-    ) -> None:
-        self._db.execute(
-            """
-            INSERT INTO uploaded_files (identifier, remote_name, md5, task_id, uploaded_at)
-            VALUES (?, ?, ?, ?, ?)
-            ON CONFLICT(identifier, remote_name) DO UPDATE SET
-                md5 = excluded.md5, task_id = excluded.task_id,
-                uploaded_at = excluded.uploaded_at
-            """,
-            (identifier, remote_name, md5, task_id, _now()),
-        )
-        self._db.commit()
-
-    def uploaded_files(self, identifier: str) -> dict[str, tuple[str, int]]:
-        """Map of remote file name -> (md5, archive.php task id) of accepted files."""
-        rows = self._db.execute(
-            "SELECT remote_name, md5, task_id FROM uploaded_files WHERE identifier = ?",
-            (identifier,),
-        ).fetchall()
-        return {r["remote_name"]: (r["md5"], r["task_id"]) for r in rows}

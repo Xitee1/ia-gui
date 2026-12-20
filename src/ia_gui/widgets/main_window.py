@@ -801,14 +801,12 @@ class MainWindow(QMainWindow):
             meta.to_ia_dict(),
             files,
             attempts=self._upload_attempts(),
-            accepted=self._storage.uploaded_files(meta.identifier),
             parent=self,
         )
         self._workers.add(worker)
         worker.finished.connect(lambda w=worker: self._workers.discard(w))
         worker.file_progress.connect(self._on_upload_file_progress)
         worker.file_status.connect(self._on_upload_file_status)
-        worker.file_uploaded.connect(self._on_upload_file_uploaded)
         worker.status_message.connect(lambda msg: self.statusBar().showMessage(msg, 15000))
         worker.finished_ok.connect(self._upload_finished)
         worker.failed.connect(self._upload_failed)
@@ -869,13 +867,6 @@ class MainWindow(QMainWindow):
         if self._upload_rows_visible():
             self.editor.files.set_file_status(row, status, detail)
         self._update_upload_bar()
-
-    def _on_upload_file_uploaded(self, row: int, md5: str, task_id: int) -> None:
-        # remembered so a resume skips it while its archive.php task is pending
-        if self._uploading_identifier and row < len(self._upload_files):
-            self._storage.record_uploaded_file(
-                self._uploading_identifier, self._upload_files[row].remote_name, md5, task_id
-            )
 
     def _update_upload_bar(self) -> None:
         total = self._upload_total_bytes
@@ -1049,7 +1040,6 @@ class MainWindow(QMainWindow):
             self._silence(
                 worker.file_progress,
                 worker.file_status,
-                worker.file_uploaded,
                 worker.status_message,
                 worker.finished_ok,
                 worker.failed,

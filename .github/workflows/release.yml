@@ -99,6 +99,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - platform: macos-arm64
+            runner: macos-15
           - platform: macos-x86_64
             runner: macos-15-intel
           - platform: windows-x64
@@ -118,16 +120,19 @@ jobs:
             version=$(uv version --short)
           fi
           echo "ARCHIVE=ia-gui-$version-${{ matrix.platform }}.zip" >> "$GITHUB_ENV"
-      - name: Package and launch Intel macOS app
+      - name: Package and launch macOS app
         if: runner.os == 'macOS'
         timeout-minutes: 5
+        env:
+          PLATFORM: ${{ matrix.platform }}
         run: |
+          expected_arch="${PLATFORM#macos-}"
+          test "$(uname -m)" = "$expected_arch"
           ditto -c -k --keepParent dist/ia-gui.app "$ARCHIVE"
           ditto -x -k "$ARCHIVE" "$RUNNER_TEMP/unpacked"
           executable="$RUNNER_TEMP/unpacked/ia-gui.app/Contents/MacOS/ia-gui"
           file "$executable"
-          test "$(uname -m)" = x86_64
-          test "$(lipo -archs "$executable")" = x86_64
+          test "$(lipo -archs "$executable")" = "$expected_arch"
           swift packaging/macos/check-launch.swift "$executable"
       - name: Package and launch Windows x64 app
         if: runner.os == 'Windows'

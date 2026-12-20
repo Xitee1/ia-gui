@@ -26,6 +26,10 @@ on `v*` tags — workflows must exist in the tagged commit — and supports `wor
 dry run that uploads the packages as workflow artifacts instead of a release. Version lives in
 both `pyproject.toml` and `src/ia_gui/__init__.py`.
 
+macOS: build separate ZIPs for Apple silicon (`macos-arm64`) and Intel (`macos-x86_64`).
+Each runner must match the architecture in the ZIP name. Check the extracted executable
+with `lipo` and launch it with `packaging/macos/check-launch.swift` to verify a visible window.
+
 Arch Linux: `packaging/arch/PKGBUILD` and `.SRCINFO` pin an example of a published release.
 PR and manual Arch builds use `git archive` of the checkout as a local source and never
 publish it. Only stable `vX.Y.Z` tag pushes call the AUR workflow from Release. Prerelease

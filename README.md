@@ -21,7 +21,7 @@ because the web uploader is not very reliable, especially for large uploads.
 
 ## Installation
 
-Prebuilt packages for every release are on the
+Prebuilt packages are on the
 [releases page](https://github.com/Xitee1/ia-gui/releases). All of them bundle
 Python and Qt, so nothing else is required:
 
@@ -30,6 +30,7 @@ Python and Qt, so nothing else is required:
 | `ia-gui_<version>_amd64.deb` | Debian, Ubuntu, Mint, … | `sudo apt install ./ia-gui_<version>_amd64.deb` |
 | `ia-gui-<version>-1.x86_64.rpm` | Fedora, openSUSE, … | `sudo dnf install ./ia-gui-<version>-1.x86_64.rpm` |
 | `ia-gui-<version>-x86_64.AppImage` | any distribution | `chmod +x` and run — no installation |
+| `ia-gui-<version>-macos-arm64.zip` | Mac with Apple silicon (M-series) | Extract the ZIP and open `ia-gui.app` |
 | `ia-gui-<version>-macos-x86_64.zip` | Intel Mac | Extract the ZIP and open `ia-gui.app` |
 | `ia-gui-<version>-windows-x64.zip` | Windows x64 | Extract the entire ZIP and run `ia-gui.exe` inside the `ia-gui` folder |
 

@@ -8,5 +8,5 @@ Exec={exec_path}
 Icon=ia-gui
 Terminal=false
 Categories=Network;FileTransfer;Archiving;Qt;
-Keywords=archive.org;upload;internet archive;
+Keywords=archive.org;upload;internet archive;archive;ia-gui;gui;
 StartupWMClass=ia-gui

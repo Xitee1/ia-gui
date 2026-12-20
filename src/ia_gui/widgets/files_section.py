@@ -46,7 +46,7 @@ _STATUS_TEXT = {
     workers.FILE_HASHING: "Comparing checksums…",
     workers.FILE_UPLOADING: "Uploading…",
     workers.FILE_DONE: "Uploaded",
-    workers.FILE_SKIPPED: "Skipped — identical file already on archive.org",
+    workers.FILE_SKIPPED: "Skipped",  # the reason follows as detail
     workers.FILE_FAILED: "Failed",
 }
 

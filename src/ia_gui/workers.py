@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import time
 from collections.abc import Callable
@@ -48,12 +49,14 @@ class _ProgressFile:
         self._cancel_check = cancel_check
         self._sent = 0
         self._last_emit = 0.0  # monotonic; 0 = report on the first read
+        self._md5 = hashlib.md5()  # of the bytes actually sent
 
     def read(self, size: int = -1) -> bytes:
         if self._cancel_check():
             raise UploadCanceled
         chunk = self._fh.read(size)
         self._sent += len(chunk)
+        self._md5.update(chunk)
         now = time.monotonic()
         if not chunk or now - self._last_emit >= self._EMIT_INTERVAL:
             self._last_emit = now
@@ -64,7 +67,11 @@ class _ProgressFile:
         if offset == 0 and whence == os.SEEK_SET:
             self._sent = 0
             self._last_emit = 0.0
+            self._md5 = hashlib.md5()
         return self._fh.seek(offset, whence)
+
+    def md5(self) -> str:
+        return self._md5.hexdigest()
 
     def tell(self) -> int:
         return self._fh.tell()
@@ -96,33 +103,57 @@ FILE_SKIPPED = "skipped"
 FILE_FAILED = "failed"
 
 
+DEFAULT_ATTEMPTS_PER_FILE = 3
+RETRY_WAIT_SECONDS = 10  # after a network or server error
+# after "503 Slow Down" (archive.org overloaded); the last pause repeats
+OVERLOAD_WAITS_SECONDS = (30, 60, 120, 300, 600)
+
+
+def _is_overloaded(exc: Exception) -> bool:
+    response = getattr(exc, "response", None)
+    return getattr(response, "status_code", None) == 503
+
+
+def _wait_label(seconds: int) -> str:
+    return f"{seconds // 60} min" if seconds >= 60 else f"{seconds} s"
+
+
 class UploadWorker(QThread):
     """Upload files to one item, with per-file progress, retries and resume.
 
-    Resume works by comparing local md5 checksums with files already on the
-    item: matching files are skipped, so re-running a failed upload continues
-    where it stopped.
+    Resume compares local md5 checksums with the item's file list and with
+    `accepted` — files archive.org's S3 took in earlier runs, which stay
+    missing from the file list until archive.org has processed them. Matching
+    files are skipped, so re-running a failed upload continues where it
+    stopped.
     """
-
-    ATTEMPTS_PER_FILE = 3
-    RETRY_WAIT_SECONDS = 10
 
     status_message = Signal(str)
     # byte counts are `object`: Qt's signal int is 32-bit and files exceed 2 GiB
     file_progress = Signal(int, object, object)  # row, bytes sent, bytes total
     file_status = Signal(int, str, str)  # row, FILE_* constant, detail
+    file_uploaded = Signal(int, str)  # row, md5 of the sent bytes (S3 answered 200)
     finished_ok = Signal()
     failed = Signal(str)
     canceled = Signal()
 
     def __init__(
-        self, session, identifier: str, metadata: dict, files: list[UploadFile], parent=None
+        self,
+        session,
+        identifier: str,
+        metadata: dict,
+        files: list[UploadFile],
+        attempts: int = DEFAULT_ATTEMPTS_PER_FILE,
+        accepted: dict[str, str] | None = None,
+        parent=None,
     ):
         super().__init__(parent)
         self._session = session
         self._identifier = identifier
         self._metadata = metadata
         self._files = files
+        self._attempts = max(1, attempts)
+        self._accepted = accepted or {}
         self._cancel = False
 
     def cancel(self) -> None:
@@ -142,20 +173,37 @@ class UploadWorker(QThread):
 
         remote_md5s: dict[str, str] = {}
         if item.exists:
-            self.status_message.emit("Item exists — checking which files are already uploaded…")
             remote_md5s = ia_client.remote_file_md5s(self._session, self._identifier)
+        if remote_md5s or self._accepted:
+            self.status_message.emit("Checking which files are already uploaded…")
 
+        processing: bool | None = None  # archive.org tasks pending; asked once
         needs_upload: list[bool] = []
         for row, f in enumerate(self._files):
             if self._cancel:
                 raise UploadCanceled
             remote = remote_md5s.get(f.remote_name)
-            if remote:
+            accepted = self._accepted.get(f.remote_name)
+            if remote or accepted:
                 self.file_status.emit(row, FILE_HASHING, "comparing checksums")
-                if ia_client.file_md5(f.path) == remote:
+                local = ia_client.file_md5(f.path)
+                if local == remote:
                     needs_upload.append(False)
-                    self.file_status.emit(row, FILE_SKIPPED, "already on archive.org")
+                    self.file_status.emit(
+                        row, FILE_SKIPPED, "identical file already on archive.org"
+                    )
                     continue
+                if local == accepted:
+                    if processing is None:
+                        processing = self._archive_processing()
+                    if processing:
+                        needs_upload.append(False)
+                        self.file_status.emit(
+                            row,
+                            FILE_SKIPPED,
+                            "identical file already uploaded, archive.org is still processing it",
+                        )
+                        continue
             needs_upload.append(True)
 
         upload_rows = [row for row, needed in enumerate(needs_upload) if needed]
@@ -171,23 +219,36 @@ class UploadWorker(QThread):
 
         self.finished_ok.emit()
 
+    def _archive_processing(self) -> bool:
+        """Pending tasks mean accepted files may not be listed yet. If that
+        cannot be checked, treat them as missing: uploading twice is safe,
+        skipping a file that never arrived is not."""
+        try:
+            return ia_client.has_pending_tasks(self._session, self._identifier)
+        except Exception:  # noqa: BLE001 - fall back to uploading
+            return False
+
     def _upload_one(self, item, row: int, f: UploadFile, queue_derive: bool) -> None:
         total = os.path.getsize(f.path)
         last_error = ""
-        for attempt in range(1, self.ATTEMPTS_PER_FILE + 1):
+        overloads = 0
+        for attempt in range(1, self._attempts + 1):
             if self._cancel:
                 raise UploadCanceled
             self.file_status.emit(
                 row,
                 FILE_UPLOADING,
-                f"attempt {attempt}/{self.ATTEMPTS_PER_FILE}" if attempt > 1 else "",
+                f"attempt {attempt}/{self._attempts}" if attempt > 1 else "",
             )
             body = _ProgressFile(
                 f.path,
                 callback=lambda sent, row=row, tot=total: self.file_progress.emit(row, sent, tot),
                 cancel_check=lambda: self._cancel,
             )
+            overloaded = False
             try:
+                # retries=0: the library would otherwise repeat 503s itself,
+                # with uncancelable sleeps that the attempt count doesn't show
                 item.upload_file(
                     body,
                     key=f.remote_name,
@@ -195,9 +256,9 @@ class UploadWorker(QThread):
                     queue_derive=queue_derive,
                     verbose=False,
                     checksum=False,
-                    retries=2,
-                    retries_sleep=30,
+                    retries=0,
                 )
+                self.file_uploaded.emit(row, body.md5())
                 self.file_progress.emit(row, total, total)
                 self.file_status.emit(row, FILE_DONE, "")
                 return
@@ -205,16 +266,28 @@ class UploadWorker(QThread):
                 raise
             except Exception as exc:  # noqa: BLE001 - retried, then surfaced
                 last_error = str(exc)
-                if attempt < self.ATTEMPTS_PER_FILE:
-                    self.status_message.emit(
-                        f"{f.remote_name}: {last_error} — retrying in {self.RETRY_WAIT_SECONDS}s"
-                    )
-                    for _ in range(self.RETRY_WAIT_SECONDS):
-                        if self._cancel:
-                            raise UploadCanceled from exc
-                        time.sleep(1)
+                overloaded = _is_overloaded(exc)
             finally:
                 body.close()
+            if attempt == self._attempts:
+                break
+            if overloaded:
+                wait = OVERLOAD_WAITS_SECONDS[min(overloads, len(OVERLOAD_WAITS_SECONDS) - 1)]
+                overloads += 1
+            else:
+                wait = RETRY_WAIT_SECONDS
+            self.status_message.emit(
+                f"{f.remote_name}: {last_error} — attempt {attempt + 1}/{self._attempts}"
+                f" in {_wait_label(wait)}"
+            )
+            self._pause(wait)
 
         self.file_status.emit(row, FILE_FAILED, last_error)
         raise RuntimeError(f"{f.remote_name}: {last_error}")
+
+    def _pause(self, seconds: int) -> None:
+        deadline = time.monotonic() + seconds
+        while (left := deadline - time.monotonic()) > 0:
+            if self._cancel:
+                raise UploadCanceled
+            time.sleep(min(1.0, left))

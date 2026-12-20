@@ -485,6 +485,250 @@ assert not no_dbus.active  # no D-Bus anywhere: silent no-op
 no_dbus.release()
 print("SLEEP INHIBITOR PASSED")
 
+# --- upload resume (issue #2): target names and content are compared reliably ---
+import hashlib  # noqa: E402
+import itertools  # noqa: E402
+import json  # noqa: E402
+from unittest import mock  # noqa: E402
+
+from PySide6.QtCore import QSettings  # noqa: E402
+
+# Windows folder uploads produced "dir/sub\file"; archive.org stores "dir/sub/file".
+# New entries and stored drafts/history are normalized, so the comparison matches.
+with mock.patch.object(models.os, "sep", "\\"):
+    assert UploadFile(path="x", remote_name="world/region\\r.0.0.mca").remote_name == (
+        "world/region/r.0.0.mca"
+    )
+    stored = json.dumps([{"path": "x", "remote_name": "world/region\\r.0.0.mca"}])
+    assert HistoryEntry.files_from_json(stored)[0].remote_name == "world/region/r.0.0.mca"
+# on Linux/macOS a backslash is an ordinary file name character and stays
+assert UploadFile(path="x", remote_name="odd\\name").remote_name == "odd\\name"
+
+
+def _md5(data: bytes) -> str:
+    return hashlib.md5(data).hexdigest()
+
+
+up_dir = Path(tmp) / "upload"
+up_dir.mkdir()
+contents = {"a.bin": b"a" * 3000, "b.bin": b"b" * 2000, "c.bin": b"c" * 1000}
+for name, data in contents.items():
+    (up_dir / name).write_bytes(data)
+up_files = [UploadFile.from_path(str(up_dir / n)) for n in contents]
+
+
+class _FakeClock:
+    """Stands in for the time module inside workers: sleeps cost no real time."""
+
+    def __init__(self):
+        self.now = 0.0
+        self.on_sleep = None
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+        if self.on_sleep:
+            self.on_sleep()
+
+
+class _HTTPError(Exception):
+    def __init__(self, status):
+        super().__init__(f"{status} Server Error")
+        self.response = type("R", (), {"status_code": status})()
+
+
+class _FakeItem:
+    def __init__(self, files=None, exists=True, outcomes=None, clock=None):
+        self.exists = exists
+        self.files = files or []
+        self.outcomes = list(outcomes or [])  # per call: exception or None (= 200)
+        self.calls = []  # (key, kwargs, clock time)
+        self.clock = clock
+
+    def upload_file(self, body, key, **kwargs):
+        self.calls.append((key, kwargs, self.clock.now if self.clock else 0))
+        body.seek(0)
+        body.read(100)  # requests may start over: seek(0) must reset the md5
+        body.seek(0)
+        while body.read(512):
+            pass
+        outcome = self.outcomes.pop(0) if self.outcomes else None
+        if outcome is not None:
+            raise outcome
+
+
+class _FakeIASession:
+    def __init__(self, item, tasks=None):
+        self.item = item
+        self.tasks = tasks  # tasks summary dict, or an exception to raise
+
+    def get_item(self, identifier):
+        return self.item
+
+    def get_tasks_summary(self, identifier):
+        if isinstance(self.tasks, Exception):
+            raise self.tasks
+        return self.tasks or {"queued": 0, "running": 0, "error": 0, "paused": 0}
+
+
+def run_worker(item, files=None, attempts=3, accepted=None, tasks=None, clock=None,
+               on_sleep=None):
+    worker = workers.UploadWorker(
+        _FakeIASession(item, tasks), "resume-test", {}, files or up_files,
+        attempts=attempts, accepted=accepted,
+    )
+    log = {"status": {}, "uploaded": {}, "messages": [], "end": None}
+    worker.file_status.connect(lambda r, st, d: log["status"].__setitem__(r, (st, d)))
+    worker.file_uploaded.connect(lambda r, m: log["uploaded"].__setitem__(r, m))
+    worker.status_message.connect(log["messages"].append)
+    worker.finished_ok.connect(lambda: log.__setitem__("end", "ok"))
+    worker.failed.connect(lambda m: log.__setitem__("end", "failed: " + m))
+    worker.canceled.connect(lambda: log.__setitem__("end", "canceled"))
+    clock = clock or _FakeClock()
+    if on_sleep:
+        clock.on_sleep = lambda: on_sleep(worker, clock)
+    workers.time = clock
+    try:
+        worker.run()  # synchronously: signals are delivered directly
+    finally:
+        workers.time = time
+    return worker, log
+
+
+# first upload to an item that already has files: same name + content is skipped,
+# a changed file with the same name is uploaded again
+item = _FakeItem(files=[
+    {"name": "a.bin", "md5": _md5(contents["a.bin"])},
+    {"name": "b.bin", "md5": _md5(b"older content")},
+])
+_w, log = run_worker(item)
+assert log["end"] == "ok", log
+assert log["status"][0] == (workers.FILE_SKIPPED, "identical file already on archive.org")
+assert [c[0] for c in item.calls] == ["b.bin", "c.bin"], item.calls
+assert log["uploaded"] == {1: _md5(contents["b.bin"]), 2: _md5(contents["c.bin"])}, log
+assert all(c[1]["retries"] == 0 for c in item.calls)  # the library never retries itself
+assert [c[1]["queue_derive"] for c in item.calls] == [False, True]
+
+# the same with a Windows folder name stored by an older version
+with mock.patch.object(models.os, "sep", "\\"):
+    win_file = UploadFile(path=str(up_dir / "a.bin"), remote_name="world/region\\a.bin")
+item = _FakeItem(files=[{"name": "world/region/a.bin", "md5": _md5(contents["a.bin"])}])
+_w, log = run_worker(item, files=[win_file])
+assert log["end"] == "ok" and item.calls == [], (log, item.calls)
+
+# resume after a rate limit: archive.org has not listed the accepted files yet
+# (item not even created) but still has tasks pending -> skip unchanged ones
+accepted = {"a.bin": _md5(contents["a.bin"]), "b.bin": _md5(b"changed since")}
+pending = {"queued": 2, "running": 0, "error": 0, "paused": 0}
+item = _FakeItem(exists=False)
+_w, log = run_worker(item, accepted=accepted, tasks=pending)
+assert log["status"][0] == (
+    workers.FILE_SKIPPED,
+    "identical file already uploaded, archive.org is still processing it",
+), log["status"]
+assert [c[0] for c in item.calls] == ["b.bin", "c.bin"], item.calls  # b changed locally
+
+# no pending tasks: an accepted file that is still not listed never arrived -> upload
+item = _FakeItem(files=[{"name": "c.bin", "md5": _md5(contents["c.bin"])}])
+_w, log = run_worker(item, accepted=accepted)
+assert [c[0] for c in item.calls] == ["a.bin", "b.bin"], item.calls
+# tasks cannot be checked: upload rather than wrongly report it as done
+item = _FakeItem(exists=False)
+_w, log = run_worker(item, accepted=accepted, tasks=RuntimeError("tasks API down"))
+assert [c[0] for c in item.calls] == ["a.bin", "b.bin", "c.bin"], item.calls
+
+# storage keeps accepted files per item; removing the history entry drops them
+storage.record_uploaded_file("resume-test", "a.bin", "111")
+storage.record_uploaded_file("resume-test", "a.bin", "222")
+storage.record_uploaded_file("other-item", "a.bin", "333")
+assert storage.uploaded_files("resume-test") == {"a.bin": "222"}
+storage.upsert_history(HistoryEntry(identifier="resume-test", title="t", status="failed"))
+storage.delete_history("resume-test")
+assert storage.uploaded_files("resume-test") == {}
+assert storage.uploaded_files("other-item") == {"a.bin": "333"}
+print("UPLOAD RESUME PASSED")
+
+# --- retries (issue #3): attempts include the first; overload pauses grow ---
+one = [up_files[0]]
+clock = _FakeClock()
+item = _FakeItem(outcomes=[_HTTPError(503), _HTTPError(503), ConnectionError("reset")],
+                 clock=clock)
+_w, log = run_worker(item, files=one, attempts=4, clock=clock)
+assert log["end"] == "ok", log
+assert [c[2] for c in item.calls] == [0, 30, 90, 100], item.calls  # 30 s, 1 min, then 10 s
+assert any("attempt 2/4 in 30 s" in m for m in log["messages"]), log["messages"]
+assert any("attempt 3/4 in 1 min" in m for m in log["messages"]), log["messages"]
+assert any("attempt 4/4 in 10 s" in m for m in log["messages"]), log["messages"]
+assert log["uploaded"] == {0: _md5(contents["a.bin"])}
+
+# the pause sequence ends at 10 minutes and repeats; after the last attempt it fails
+clock = _FakeClock()
+item = _FakeItem(outcomes=[_HTTPError(503)] * 7, clock=clock)
+_w, log = run_worker(item, files=one, attempts=7, clock=clock)
+times = [c[2] for c in item.calls]
+assert [b - a for a, b in itertools.pairwise(times)] == [30, 60, 120, 300, 600, 600], times
+assert log["end"].startswith("failed: a.bin: 503"), log
+assert log["status"][0][0] == workers.FILE_FAILED
+assert log["uploaded"] == {}
+
+# a single attempt fails right away, without a pause
+clock = _FakeClock()
+item = _FakeItem(outcomes=[_HTTPError(503)], clock=clock)
+_w, log = run_worker(item, files=one, attempts=1, clock=clock)
+assert len(item.calls) == 1 and clock.now == 0 and log["end"].startswith("failed"), log
+
+# cancel during an overload pause stops within a second, without another attempt
+clock = _FakeClock()
+item = _FakeItem(outcomes=[_HTTPError(503)] * 3, clock=clock)
+_w, log = run_worker(
+    item, files=one, attempts=3, clock=clock,
+    on_sleep=lambda w, c: w.cancel() if c.now >= 5 else None,
+)
+assert log["end"] == "canceled", log
+assert len(item.calls) == 1 and clock.now <= 6, (item.calls, clock.now)
+
+# the attempts setting: default 3, stored in QSettings, passed to the worker together
+# with the accepted files of the item
+QSettings().remove("upload/attempts_per_file")
+assert window._upload_attempts() == 3
+mw.QInputDialog.getInt = staticmethod(lambda *a, **k: (6, True))
+window._edit_upload_attempts()
+assert window._upload_attempts() == 6
+assert QSettings().value("upload/attempts_per_file", type=int) == 6
+
+launched = {}
+
+
+class _NoStartWorker(workers.UploadWorker):
+    def start(self):
+        launched["attempts"] = self._attempts
+        launched["accepted"] = dict(self._accepted)
+
+
+class _QuietInhibitor:
+    def acquire(self, reason):
+        pass
+
+    def release(self):
+        pass
+
+
+window._sleep_inhibitor = _QuietInhibitor()
+storage.record_uploaded_file("freeebuild", "freeebuild.zip", "abc")
+mw.UploadWorker = _NoStartWorker
+window._launch_upload(meta, files)
+mw.UploadWorker = workers.UploadWorker
+assert launched == {"attempts": 6, "accepted": {"freeebuild.zip": "abc"}}, launched
+# S3 accepted a file -> recorded for the next resume
+window._on_upload_file_uploaded(1, "def")
+assert storage.uploaded_files("freeebuild") == {"freeebuild.zip": "abc", "testbuilder.zip": "def"}
+window._upload_canceled()
+assert window._upload_worker is None
+QSettings().remove("upload/attempts_per_file")
+print("UPLOAD RETRIES PASSED")
+
 print("ALL SMOKE TESTS PASSED")
 
 # proper shutdown path

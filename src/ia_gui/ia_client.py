@@ -113,6 +113,14 @@ def remote_file_md5s(session: ArchiveSession, identifier: str) -> dict[str, str]
     return {f["name"]: f.get("md5", "") for f in item.files if "name" in f}
 
 
+def has_pending_tasks(session: ArchiveSession, identifier: str) -> bool:
+    """True while archive.org still has queued, running or paused tasks for the
+    item — until they are done, freshly uploaded files may be missing from its
+    file list."""
+    summary = session.get_tasks_summary(identifier)
+    return any(int(summary.get(key) or 0) for key in ("queued", "running", "paused"))
+
+
 def file_md5(path: str, chunk_size: int = 1024 * 1024) -> str:
     digest = hashlib.md5()
     with Path(path).open("rb") as fh:

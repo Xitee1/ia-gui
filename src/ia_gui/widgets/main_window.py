@@ -220,6 +220,9 @@ class MainWindow(QMainWindow):
         account_action = QAction("&Account…", self)
         account_action.triggered.connect(self._open_account_dialog)
         file_menu.addAction(account_action)
+        attempts_action = QAction("Upload &attempts…", self)
+        attempts_action.triggered.connect(self._edit_upload_attempts)
+        file_menu.addAction(attempts_action)
         file_menu.addSeparator()
         quit_action = QAction("&Quit", self)
         quit_action.setShortcut(QKeySequence.StandardKey.Quit)
@@ -792,11 +795,20 @@ class MainWindow(QMainWindow):
         self._reset_speed(uploading=True)
         self.editor.upload_bar.start(meta.title or meta.identifier)
 
-        worker = UploadWorker(self._session, meta.identifier, meta.to_ia_dict(), files, parent=self)
+        worker = UploadWorker(
+            self._session,
+            meta.identifier,
+            meta.to_ia_dict(),
+            files,
+            attempts=self._upload_attempts(),
+            accepted=self._storage.uploaded_files(meta.identifier),
+            parent=self,
+        )
         self._workers.add(worker)
         worker.finished.connect(lambda w=worker: self._workers.discard(w))
         worker.file_progress.connect(self._on_upload_file_progress)
         worker.file_status.connect(self._on_upload_file_status)
+        worker.file_uploaded.connect(self._on_upload_file_uploaded)
         worker.status_message.connect(lambda msg: self.statusBar().showMessage(msg, 15000))
         worker.finished_ok.connect(self._upload_finished)
         worker.failed.connect(self._upload_failed)
@@ -857,6 +869,13 @@ class MainWindow(QMainWindow):
         if self._upload_rows_visible():
             self.editor.files.set_file_status(row, status, detail)
         self._update_upload_bar()
+
+    def _on_upload_file_uploaded(self, row: int, md5: str) -> None:
+        # remembered so a resume skips it while archive.org has not listed it yet
+        if self._uploading_identifier and row < len(self._upload_files):
+            self._storage.record_uploaded_file(
+                self._uploading_identifier, self._upload_files[row].remote_name, md5
+            )
 
     def _update_upload_bar(self) -> None:
         total = self._upload_total_bytes
@@ -966,6 +985,25 @@ class MainWindow(QMainWindow):
             10000,
         )
 
+    @staticmethod
+    def _upload_attempts() -> int:
+        return QSettings().value(
+            "upload/attempts_per_file", workers.DEFAULT_ATTEMPTS_PER_FILE, type=int
+        )
+
+    def _edit_upload_attempts(self) -> None:
+        value, ok = QInputDialog.getInt(
+            self,
+            "Upload attempts",
+            "Attempts per file, including the first one\n"
+            "(applies to the next upload):",
+            self._upload_attempts(),
+            1,
+            99,
+        )
+        if ok:
+            QSettings().setValue("upload/attempts_per_file", value)
+
     def _cancel_upload(self) -> None:
         if self._upload_worker is not None:
             self._upload_worker.cancel()
@@ -1011,6 +1049,7 @@ class MainWindow(QMainWindow):
             self._silence(
                 worker.file_progress,
                 worker.file_status,
+                worker.file_uploaded,
                 worker.status_message,
                 worker.finished_ok,
                 worker.failed,

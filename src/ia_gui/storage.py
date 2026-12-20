@@ -34,6 +34,15 @@ CREATE TABLE IF NOT EXISTS history (
     meta_json TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL
 );
+-- files archive.org's S3 accepted (HTTP 200), with the md5 of the sent bytes;
+-- they can take hours to show up in the item's file list
+CREATE TABLE IF NOT EXISTS uploaded_files (
+    identifier TEXT NOT NULL,
+    remote_name TEXT NOT NULL,
+    md5 TEXT NOT NULL,
+    uploaded_at TEXT NOT NULL,
+    PRIMARY KEY (identifier, remote_name)
+);
 """
 
 
@@ -195,4 +204,26 @@ class Storage:
 
     def delete_history(self, identifier: str) -> None:
         self._db.execute("DELETE FROM history WHERE identifier = ?", (identifier,))
+        self._db.execute("DELETE FROM uploaded_files WHERE identifier = ?", (identifier,))
         self._db.commit()
+
+    # ---------------- uploaded files ----------------
+
+    def record_uploaded_file(self, identifier: str, remote_name: str, md5: str) -> None:
+        self._db.execute(
+            """
+            INSERT INTO uploaded_files (identifier, remote_name, md5, uploaded_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(identifier, remote_name) DO UPDATE SET
+                md5 = excluded.md5, uploaded_at = excluded.uploaded_at
+            """,
+            (identifier, remote_name, md5, _now()),
+        )
+        self._db.commit()
+
+    def uploaded_files(self, identifier: str) -> dict[str, str]:
+        """Map of remote file name -> md5 of files accepted for this item."""
+        rows = self._db.execute(
+            "SELECT remote_name, md5 FROM uploaded_files WHERE identifier = ?", (identifier,)
+        ).fetchall()
+        return {r["remote_name"]: r["md5"] for r in rows}

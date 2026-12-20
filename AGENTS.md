@@ -58,7 +58,14 @@ Rules that exist because their violation shipped a bug:
 
 Upload reliability (`UploadWorker`): one `item.upload_file()` per file so each gets progress,
 retries and status. Resume = compare local md5 against the item's existing files and skip matches
-(checksum=False on the lib call; we do it ourselves). Progress and cancellation both live in
+(checksum=False on the lib call; we do it ourselves). archive.org lists accepted files only after
+its tasks ran, which can take hours under load: every S3-accepted file is recorded with the md5 of
+the sent bytes (`uploaded_files` table, via `file_uploaded`), and a recorded file whose md5 still
+matches is skipped only while the item has queued/running/paused tasks — otherwise, or if the
+tasks API fails, it is uploaded again. `UploadFile.remote_name` is normalized to `/` (Windows
+folder uploads). Attempts per file include the first (QSettings `upload/attempts_per_file`,
+default 3); the lib call runs with retries=0 so every PUT is one counted attempt and every pause
+is ours and cancelable: 10 s after errors, 30 s/1/2/5/10 min (last repeats) after 503 Slow Down. Progress and cancellation both live in
 `_ProgressFile`, a file wrapper whose `read()` reports bytes and raises `UploadCanceled` when the
 flag is set. `_ProgressFile` must keep exposing `mode`, `name` and `fileno` — requests introspects
 the body (`super_len` reads `.mode`); a missing attribute fails every upload. `queue_derive` only
